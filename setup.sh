@@ -24,7 +24,7 @@ for f in "$here"/patches/sglang-v41/[0-9][0-9]-*.patch; do sglang_patches+=("sgl
 kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-cache.patch kt-kernel-gguf.patch
             kt-llamafile-iq2xs.patch kt-llamafile-iquants.patch kt-llamafile-iq4lut.patch
             kt-kernel-gguf-kernel-guard.patch kt-kernel-decode-tasks.patch kt-kernel-mxfp4-e8m0-arena.patch
-            kt-kernel-nvfp4-scale-codes.patch)
+            kt-kernel-nvfp4-scale-codes.patch kt-kernel-backend-by-launch.patch)
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 mkdir -p third_party build state
 step() { printf '\n== %s\n' "$*"; }

@@ -1,0 +1,167 @@
+diff --git a/kt-kernel/python/utils/amx.py b/kt-kernel/python/utils/amx.py
+index ed99f05..f1c2fda 100644
+--- a/kt-kernel/python/utils/amx.py
++++ b/kt-kernel/python/utils/amx.py
+@@ -234,8 +234,44 @@ def _select_rawint4_backend(group_size: Optional[int] = None):
+     return None
+ 
+ 
++def _launch_asks():
++    """What this launch asks of the MoE class: (the switch that asks, the method the class must carry).
++
++    KT_EXPERT_SHM=1 keeps each expert's packed weights in shared-memory arenas that a GPU streamer
++    maps, and the streamer reads them through expert_arena_infos(); a class without that method
++    loads the weights where nothing else can reach them.
++    """
++    asks = []
++    if os.getenv("KT_EXPERT_SHM", "")[:1] == "1":
++        asks.append(("KT_EXPERT_SHM=1", "expert_arena_infos"))
++    return asks
++
++
++def _lacks(cls):
++    """The asked methods cls does not carry, each named with the switch that asks for it."""
++    return [f"{method}() ({switch})" for switch, method in _launch_asks() if not hasattr(cls, method)]
++
++
++def _first_that_serves(*classes):
++    """The first compiled class, in the order given, that carries everything this launch asks for.
++
++    Returns None when none of the classes is compiled in; raises when some are and none serves.
++    """
++    built = [cls for cls in classes if cls is not None]
++    for cls in built:
++        if not _lacks(cls):
++            return cls
++    if built:
++        raise RuntimeError(
++            "No compiled backend serves this launch: "
++            + "; ".join(f"{cls.__name__} lacks {', '.join(_lacks(cls))}" for cls in built)
++        )
++    return None
++
++
+ def _select_mxfp4_backend():
+-    """Select MXFP4 backend: AMX/AVX-512 (preferred) > AVX2 (fallback).
++    """Select MXFP4 backend: AMX/AVX-512 (preferred) > AVX2 (fallback), among those that
++    carry what the launch asks for (see _launch_asks).
+ 
+     Override with KT_MXFP4_BACKEND=avx2|amx.
+     Returns None if no MXFP4 backend is available.
+@@ -248,6 +284,11 @@ def _select_mxfp4_backend():
+                 "KT_MXFP4_BACKEND=amx requested, but AMXFP4_KGroup_MOE is not compiled in. "
+                 "Recompile with AVX512F + AVX512BW + AVX512_BF16 enabled."
+             )
++        if _lacks(AMXFP4_KGroup_MOE):
++            raise RuntimeError(
++                "KT_MXFP4_BACKEND=amx requested, but AMXFP4_KGroup_MOE lacks "
++                f"{', '.join(_lacks(AMXFP4_KGroup_MOE))}. Unset KT_MXFP4_BACKEND."
++            )
+         return AMXFP4_KGroup_MOE
+ 
+     if forced == "avx2":
+@@ -258,11 +299,7 @@ def _select_mxfp4_backend():
+             )
+         return AVX2MXFP4_MOE
+ 
+-    if _HAS_MXFP4_SUPPORT:
+-        return AMXFP4_KGroup_MOE
+-    if _HAS_AVX2_MXFP4_SUPPORT:
+-        return AVX2MXFP4_MOE
+-    return None
++    return _first_that_serves(AMXFP4_KGroup_MOE, AVX2MXFP4_MOE)
+ 
+ 
+ def _select_mxfp8_backend():
+@@ -1077,10 +1114,8 @@ class NativeMoEWrapper(BaseMoEWrapper):
+                         "but AVX2BF16_MOE is not compiled in."
+                     )
+                 self.moe = AVX2BF16_MOE(moe_config)
+-            elif _HAS_BF16_SUPPORT:
+-                self.moe = AMXBF16_MOE(moe_config)
+             else:
+-                self.moe = AVX2BF16_MOE(moe_config)
++                self.moe = _first_that_serves(AMXBF16_MOE, AVX2BF16_MOE)(moe_config)
+         t4 = time.time()
+ 
+         self.cpu_infer.submit(self.moe.load_weights_task(physical_to_logical_map_cpu.data_ptr()))
+diff --git a/kt-kernel/test/per_commit/test_backend_by_launch.py b/kt-kernel/test/per_commit/test_backend_by_launch.py
+new file mode 100644
+index 0000000..7821aa4
+--- /dev/null
++++ b/kt-kernel/test/per_commit/test_backend_by_launch.py
+@@ -0,0 +1,74 @@
++"""The MoE class is chosen among those that carry what the launch asks for."""
++
++import pytest
++
++import kt_kernel.utils.amx as amx
++
++
++class _Plain:
++    pass
++
++
++class _WithArenas:
++    def expert_arena_infos(self):
++        return []
++
++
++def _classes(monkeypatch, wide, narrow):
++    monkeypatch.setattr(amx, "AMXFP4_KGroup_MOE", wide)
++    monkeypatch.setattr(amx, "AVX2MXFP4_MOE", narrow)
++    monkeypatch.setattr(amx, "_HAS_MXFP4_SUPPORT", wide is not None)
++    monkeypatch.setattr(amx, "_HAS_AVX2_MXFP4_SUPPORT", narrow is not None)
++    monkeypatch.delenv("KT_MXFP4_BACKEND", raising=False)
++    monkeypatch.delenv("KT_EXPERT_SHM", raising=False)
++
++
++def test_the_wide_class_stays_first_when_nothing_is_asked(monkeypatch):
++    _classes(monkeypatch, _Plain, _WithArenas)
++    assert amx._select_mxfp4_backend() is _Plain
++
++
++def test_arenas_asked_pick_the_class_that_has_them(monkeypatch):
++    _classes(monkeypatch, _Plain, _WithArenas)
++    monkeypatch.setenv("KT_EXPERT_SHM", "1")
++    assert amx._select_mxfp4_backend() is _WithArenas
++
++
++def test_a_wide_class_with_arenas_is_still_first(monkeypatch):
++    _classes(monkeypatch, _WithArenas, _WithArenas)
++    monkeypatch.setenv("KT_EXPERT_SHM", "1")
++    assert amx._select_mxfp4_backend() is amx.AMXFP4_KGroup_MOE
++
++
++def test_expert_shm_0_asks_for_nothing(monkeypatch):
++    _classes(monkeypatch, _Plain, _WithArenas)
++    monkeypatch.setenv("KT_EXPERT_SHM", "0")
++    assert amx._select_mxfp4_backend() is _Plain
++
++
++def test_forcing_a_class_that_lacks_the_arenas_names_what_is_missing(monkeypatch):
++    _classes(monkeypatch, _Plain, _WithArenas)
++    monkeypatch.setenv("KT_EXPERT_SHM", "1")
++    monkeypatch.setenv("KT_MXFP4_BACKEND", "amx")
++    with pytest.raises(RuntimeError, match=r"lacks expert_arena_infos\(\) \(KT_EXPERT_SHM=1\)"):
++        amx._select_mxfp4_backend()
++
++
++def test_no_class_that_serves_names_each_one(monkeypatch):
++    _classes(monkeypatch, _Plain, None)
++    monkeypatch.setenv("KT_EXPERT_SHM", "1")
++    with pytest.raises(RuntimeError, match="_Plain lacks expert_arena_infos"):
++        amx._select_mxfp4_backend()
++
++
++def test_nothing_compiled_is_none(monkeypatch):
++    _classes(monkeypatch, None, None)
++    monkeypatch.setenv("KT_EXPERT_SHM", "1")
++    assert amx._select_mxfp4_backend() is None
++
++
++def test_bf16_follows_the_same_choice(monkeypatch):
++    monkeypatch.setenv("KT_EXPERT_SHM", "1")
++    assert amx._first_that_serves(_Plain, _WithArenas) is _WithArenas
++    monkeypatch.delenv("KT_EXPERT_SHM")
++    assert amx._first_that_serves(_Plain, _WithArenas) is _Plain

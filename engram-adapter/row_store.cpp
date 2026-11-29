@@ -220,6 +220,38 @@ void scales_free(Store *s) {
   s->scales_ram_size = 0;
 }
 
+#ifndef MADV_POPULATE_WRITE
+#define MADV_POPULATE_WRITE 23
+#endif
+
+// Takes the whole row cache when the store opens, before the experts are loaded and pinned. Left to the lookups,
+// every row that lands in an untouched 2 MB range asks for a huge page from a node that by then holds little but
+// pinned memory, and the kernel compacts for about a second before it gives a 4 KiB page: a launch bound to one
+// node (numactl -m 0) spent 5 to 27 minutes in its first 4,096-token forward that way (11-30).
+void cache_populate(uint8_t *cache, size_t size) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const size_t piece = size_t(1) << 30;  // the call starts over after a signal: a piece at a time
+  size_t done = 0;
+  while (done < size) {
+    const size_t n = std::min(piece, size - done);
+    if (madvise(cache + done, n, MADV_POPULATE_WRITE) == 0) {
+      done += n;
+      continue;
+    }
+    if (errno == EINTR || errno == EAGAIN) continue;
+    if (errno != EINVAL) {
+      std::fprintf(stderr, "row_store_open: cache populate failed errno=%d after %zu of %zu bytes; "
+                   "the lookups take the rest\n", errno, done, size);
+      return;
+    }
+    // a kernel without MADV_POPULATE_WRITE (before 5.14): one byte a page
+    const size_t page = size_t(sysconf(_SC_PAGESIZE));
+    for (; done < size; done += page) cache[done] = 0;
+  }
+  const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::fprintf(stderr, "row_store_open: cache of %.2f GiB taken in %.1f s\n", double(size) / double(1ULL << 30), sec);
+}
+
 void scales_load(Store *s, const char *path) {
   scales_free(s);
   const char *e = getenv("DSV41_ENGRAM_SCALES_RAM");
@@ -478,6 +510,7 @@ extern "C" Store *row_store_open_fmt(const char *path, uint64_t rows, uint64_t w
     s->cache = static_cast<uint8_t *>(c);
     s->keys = static_cast<uint64_t *>(k);
     madvise(s->cache, s->slots * s->row_bytes, MADV_HUGEPAGE);
+    cache_populate(s->cache, s->slots * s->row_bytes);
   }
   if (!s->resident) io_start(s);
   g_stores.fetch_add(1);

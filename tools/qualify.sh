@@ -14,9 +14,11 @@
 #               run on this machine. Launches of one build differ by about 0.002; the reference run on an
 #               RTX 4080 SUPER scored 0.004 below the one on the RTX 5070 Ti.
 #   cache       the same 35,000-token prompt twice: the second reads it from the prefix cache
+#   first token tools/first-token-check.py: a plain request begins its reply with the token the same prompt
+#               gets when its last prompt logprob is read (ten pairs of fresh prompts, to about 35,000 tokens)
 # Measured, before the cache check: decode by text (tools/bench.py, --other-text) and the 35K prefill.
 #
-# About 15 minutes after the server is up; the first launch of a setup compiles kernels and may calibrate the
+# About 20 minutes after the server is up; the first launch of a setup compiles kernels and may calibrate the
 # prefill plan first. The report names the hardware and software: no host name, user,
 # path, address or serial number. Exit status 0 when every check passed.
 set -Eeuo pipefail
@@ -115,6 +117,14 @@ print("first %.1f s, again %.1f s with %d of 35000 tokens from the cache" % (tim
 sys.exit(0 if cached[1] >= 30000 else 1)
 PY
 then pass "prefix cache" "$(tail -1 "$work/cache.out")"; else fail "prefix cache" "$(tail -1 "$work/cache.out" | cut -c1-200)"; fi
+
+echo "first token"
+if "$py" "$here/tools/first-token-check.py" "$url" "$tok" "$here/third_party/sglang/python" "${SGLANG_API_KEY:-}" \
+    > "$work/first.out" 2>&1; then
+  pass "first token" "$(tail -1 "$work/first.out")"
+else
+  fail "first token" "$(grep -a -m2 "DIFFERENT" "$work/first.out" | tr '\n' ' ' | cut -c1-200) $(tail -1 "$work/first.out" | cut -c1-160)"
+fi
 
 slots="$(grep -a -o "lend 1: [^;]*" "$log" | head -1 | sed -n 's/.* \([0-9]*\) slots .*/\1/p' || true)"
 # the GPUs the server saw, read while it still runs (an idle GeForce drops its link generation);

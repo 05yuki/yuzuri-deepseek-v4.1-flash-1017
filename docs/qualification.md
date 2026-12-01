@@ -3,7 +3,7 @@
 `MODEL=<dir> tools/qualify.sh [report.md]` writes a report for the machine it runs on, as one Markdown file.
 
 - It starts `./serve.sh`, runs the checks and the measurements, and stops the server.
-- It takes about 15 minutes after the server is up.
+- It takes about 20 minutes after the server is up.
 - The report names the hardware and software.
 - It holds no host name, user, path, address or serial number.
 - Exit status 0 means every check passed.
@@ -16,6 +16,7 @@
 | tool calls | `tools/tool-call-check.py` passes. |
 | NLL | The served model's mean NLL is within 0.01 nats a token of the reference's (`QUALIFY_NLL_TOL`). |
 | prefix cache | The same 35,000-token prompt, sent twice, is read from the cache the second time. |
+| first token | A plain request begins its reply with the token the same prompt gets when its last prompt logprob is read (`tools/first-token-check.py`). |
 
 ## Measured
 

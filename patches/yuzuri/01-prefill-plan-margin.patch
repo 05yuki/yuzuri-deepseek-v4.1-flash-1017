@@ -1,0 +1,23 @@
+diff --git a/tools/serve.py b/tools/serve.py
+index 48c242e..5e3a157 100755
+--- a/tools/serve.py
++++ b/tools/serve.py
+@@ -526,8 +526,17 @@ def main():
+         # the ceiling is what these cards hold, measured by an earlier launch; the plan picks each chunk below it
+         measured = measured_ceiling(a.cache_dir, key, context)
+         cap = measured or FIRST_CEILING
++        # no prefill chunk above 32,768 rows by default (DSV41_MAX_CHUNK; 0 leaves the planner's own ceiling). On
++        # one 96 GB card a single chunk of 78,848 rows OOMed twice and one of 120,832 rows hung the driver: the
++        # warmup measured 5,189 tok/s at 32K against 6,560 at 131K, but a real 124K prompt in four chunks of about
++        # 30K prefilled at about 6,300 tok/s once past its first chunk
++        max_chunk = int(os.environ.get("DSV41_MAX_CHUNK", "32768") or 0)
++        if max_chunk > 0:
++            cap = min(cap, max_chunk)
++        # the plan leaves 6144 MiB free, not 128: where that 78,848-row chunk OOMed, flash_mla v41 wanted 4.77 GiB
++        # with 2.3 GiB free, and the plan's fitted cost was about 4 GiB short
+         plan_env = {"KT_KV_VMM": "1", "KT_PREFILL_KV_LEND": "1", "KT_PREFILL_PLAN": "1",
+-                    "KT_PREFILL_PLAN_SAFE": str(chunk), "KT_PREFILL_PLAN_MARGIN_MB": "128",
++                    "KT_PREFILL_PLAN_SAFE": str(chunk), "KT_PREFILL_PLAN_MARGIN_MB": "6144",
+                     "KT_PREFILL_LEND_MAX_CHUNK": str(cap)}
+         if prof.get("plan_cost_prior"):
+             plan_env["KT_PREFILL_PLAN_COST"] = prof["plan_cost_prior"]

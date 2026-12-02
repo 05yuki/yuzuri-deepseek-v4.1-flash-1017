@@ -1,0 +1,166 @@
+diff --git a/python/sglang/srt/entrypoints/openai/serving_deepseek_recipe.py b/python/sglang/srt/entrypoints/openai/serving_deepseek_recipe.py
+index ad20722c5b..a3fe077ae3 100644
+--- a/python/sglang/srt/entrypoints/openai/serving_deepseek_recipe.py
++++ b/python/sglang/srt/entrypoints/openai/serving_deepseek_recipe.py
+@@ -129,13 +129,14 @@ class DeepSeekRecipeChatEncodingAdapter:
+                 continue_final = False
+             else:
+                 wire_messages[-1] = last
++        wire_messages = _safe_message_tool_names(wire_messages)
+         body = {
+             "messages": wire_messages,
+             "thinking": thinking,
+             "continue_final_message": continue_final,
+             "response_format": wire.get("response_format"),
+             # Also without request tools: it decides which message-declared tools show.
+-            "tool_choice": wire.get("tool_choice"),
++            "tool_choice": _safe_tool_choice(wire.get("tool_choice")),
+         }
+         if tools is not None:
+             # `model_dump` adds None for unset fields, which recipe renders as values.
+@@ -145,8 +146,9 @@ class DeepSeekRecipeChatEncodingAdapter:
+                     "function": {
+                         k: v for k, v in tool["function"].items() if v is not None
+                     }
++                    | {"name": _safe_tool_name(tool["function"]["name"])}
+                 }
+-                for tool in tools
++                for tool in _unique_tools(tools)
+             ]
+         body = {key: value for key, value in body.items() if value is not None}
+         image_urls = []
+@@ -199,11 +201,16 @@ class DeepSeekRecipeChatEncodingAdapter:
+         if not calls:
+             return delta.reasoning or None, delta.content, None, finish_reason
+         history_tool_calls_cnt = self._hooks.history_tool_calls_count(request)
++        names = _original_tool_names(request.tools)
+         tool_calls = [
+             ToolCall(
+-                id=self._tool_call_id(call.index, call.name, history_tool_calls_cnt),
++                id=self._tool_call_id(
++                    call.index, names.get(call.name, call.name), history_tool_calls_cnt
++                ),
+                 index=call.index,
+-                function=FunctionResponse(name=call.name, arguments=call.arguments),
++                function=FunctionResponse(
++                    name=names.get(call.name, call.name), arguments=call.arguments
++                ),
+             )
+             for call in calls
+         ]
+@@ -244,6 +251,7 @@ class DeepSeekRecipeChatEncodingAdapter:
+             )
+ 
+         history_tool_calls_cnt = self._hooks.history_tool_calls_count(request)
++        names = _original_tool_names(request.tools) if delta.tool_calls else {}
+         if delta.tool_calls:
+             has_tool_calls[index] = True
+         return token_output_sse_chunks(
+@@ -261,14 +269,21 @@ class DeepSeekRecipeChatEncodingAdapter:
+                     # arguments.
+                     id=(
+                         self._tool_call_id(
+-                            piece.index, piece.name, history_tool_calls_cnt
++                            piece.index,
++                            names.get(piece.name, piece.name),
++                            history_tool_calls_cnt,
+                         )
+                         if piece.name is not None
+                         else None
+                     ),
+                     index=piece.index,
+                     function=FunctionResponse(
+-                        name=piece.name, arguments=piece.arguments
++                        name=(
++                            names.get(piece.name, piece.name)
++                            if piece.name is not None
++                            else None
++                        ),
++                        arguments=piece.arguments,
+                     ),
+                 )
+                 for piece in delta.tool_calls
+@@ -319,10 +334,11 @@ class DeepSeekRecipeChatEncodingAdapter:
+         )
+         # As in chat, a call to a tool outside `tools` is returned, at index -1.
+         indices = {tool.function.name: i for i, tool in enumerate(tools)}
++        names = _original_tool_names(tools)
+         calls = [
+             ToolCallItem(
+-                tool_index=indices.get(call.name, -1),
+-                name=call.name,
++                tool_index=indices.get(names.get(call.name, call.name), -1),
++                name=names.get(call.name, call.name),
+                 parameters=call.arguments,
+             )
+             for call in whole_tool_calls(delta)
+@@ -427,6 +443,69 @@ def _trailing_assistant_turn(
+     return None
+ 
+ 
++# local (2026-12-01): deepseek-recipe accepts only OpenAI's tool-name pattern ^[a-zA-Z0-9_-]+$ and answers any
++# other name with a 400 ("Invalid 'tools[0].function.name'"). Clients such as AnythingLLM send names like
++# "create-files-agent:create-pptx-presentation", which the other engines take. Each other character goes to
++# the model as "__"; the calls the model makes are mapped back through the request's own tools.
++_UNSAFE_TOOL_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
++
++
++def _safe_tool_name(name: Any) -> Any:
++    return _UNSAFE_TOOL_NAME_CHARS.sub("__", name) if isinstance(name, str) else name
++
++
++def _original_tool_names(tools: Optional[Sequence[Any]]) -> dict[str, str]:
++    """safe name -> the client's name, for the tools whose names were changed (first one wins)."""
++    names: dict[str, str] = {}
++    for tool in tools or ():
++        function = tool.get("function") if isinstance(tool, dict) else getattr(tool, "function", None)
++        name = function.get("name") if isinstance(function, dict) else getattr(function, "name", None)
++        if isinstance(name, str) and _safe_tool_name(name) != name:
++            names.setdefault(_safe_tool_name(name), name)
++    return names
++
++
++def _unique_tools(tools: list[dict]) -> list[dict]:
++    """The first tool of each (safe) name: deepseek-recipe answers a repeated name with a 400 ("Tool names must
++    be unique."), and AnythingLLM's agent sends web-browsing twice (2026-12-01)."""
++    seen: set[Any] = set()
++    out = []
++    for tool in tools:
++        name = _safe_tool_name((tool.get("function") or {}).get("name"))
++        if name in seen:
++            continue
++        seen.add(name)
++        out.append(tool)
++    return out
++
++
++def _safe_tool_choice(choice: Any) -> Any:
++    if isinstance(choice, dict) and isinstance(choice.get("function"), dict):
++        return {**choice, "function": {**choice["function"], "name": _safe_tool_name(choice["function"].get("name"))}}
++    return choice
++
++
++def _safe_message_tool_names(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
++    """The tool names in the history (assistant tool_calls, a tool message's name) as the tools are sent."""
++    out = []
++    for message in messages:
++        calls = message.get("tool_calls")
++        if isinstance(calls, list):
++            message = {
++                **message,
++                "tool_calls": [
++                    {**call, "function": {**call["function"], "name": _safe_tool_name(call["function"].get("name"))}}
++                    if isinstance(call, dict) and isinstance(call.get("function"), dict)
++                    else call
++                    for call in calls
++                ],
++            }
++        if message.get("role") == "tool" and isinstance(message.get("name"), str):
++            message = {**message, "name": _safe_tool_name(message["name"])}
++        out.append(message)
++    return out
++
++
+ def _numeric_effort(
+     effort: Union[str, int, float, None],
+ ) -> Union[str, int, float, None]:

@@ -47,6 +47,9 @@ jobs:
           git checkout -q FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$YUZURI_COMMIT"
           test -f setup.sh && test -f tools/serve.py
+          for t in ../patches/yuzuri/[0-9][0-9]-*.patch; do
+            git apply --check --whitespace=nowarn "$t"
+          done
 
       - name: ktransformers and its llama.cpp
         run: |
@@ -55,7 +58,8 @@ jobs:
           git checkout -q FETCH_HEAD
           for p in kt-kernel-tree kt-kernel-cpu-handoff kt-kernel-expert-cache kt-kernel-gguf \
                    kt-llamafile-iq2xs kt-llamafile-iquants kt-llamafile-iq4lut kt-kernel-gguf-kernel-guard \
-                   kt-kernel-decode-tasks; do
+                   kt-kernel-decode-tasks kt-kernel-mxfp4-e8m0-arena kt-kernel-nvfp4-scale-codes \
+                   kt-kernel-backend-by-launch; do
             git apply --whitespace=nowarn "../patches/$p.patch"
           done
           llama=$(git ls-tree HEAD third_party/llama.cpp | awk '{print $3}')

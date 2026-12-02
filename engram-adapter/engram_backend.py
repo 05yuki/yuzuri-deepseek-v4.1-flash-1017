@@ -273,7 +273,8 @@ def install(module):
         n_layers = len(manifest["layers"])
 
         mode = os.environ.get("DSV41_ENGRAM_MODE", "nvme")
-        budget_gib = float(os.environ.get("DSV41_CACHE_GIB", "128"))
+        # serve.sh exports it; upstream's 128 GiB default suits neither this RAM nor these docs
+        budget_gib = float(os.environ.get("DSV41_CACHE_GIB", "8"))
         budget = int(budget_gib * 2**30) // (n_layers * self.tp_size)
         self._store = _lib.row_store_open_fmt(
             str(path).encode(), num_embeddings, woff, soff, budget, int(mode == "ram"),

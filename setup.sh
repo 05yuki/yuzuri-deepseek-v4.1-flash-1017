@@ -4,11 +4,13 @@
 #   [MODEL=<checkpoint dir>] [GGUF=<GGUF pack dir> [BASE=<dir with the model's config and tokenizer>]]
 #   [PREBUILT=<archive or directory>] ./setup.sh
 #
-# 1. SGLang at SGLANG_COMMIT with the six model patches of patches/sglang-v41/ (nothing else is changed in it);
+# 1. SGLang at SGLANG_COMMIT with the model patches of patches/sglang-v41/ (the model's own files, except the last
+#    of them: it changes how a request is served, not what the model computes);
 # 2. kt-kernel at KT_COMMIT with patches/kt-*.patch, built here, or the wheel of a PREBUILT archive;
 # 3. a Python 3.12 venv (.venv) from requirements.txt;
 # 4. the engram row store (engram-adapter/librow_store.so);
-# 5. Yuzuri at YUZURI_COMMIT (third_party/yuzuri), attached to the venv by its own setup.sh --package.
+# 5. Yuzuri at YUZURI_COMMIT (third_party/yuzuri), cloned, patched with patches/yuzuri/ and attached to the venv by
+#    its own setup.sh --package.
 # Re-running skips the finished steps. PREBUILT is the archive on this repository's release page
 # (kt-kernel and the MMQ kernels, built); without it kt-kernel's CMake
 # build needs a system CUDA 13 toolkit.
@@ -21,6 +23,8 @@ YUZURI_REPO="${YUZURI_REPO:-https://github.com/05yuki/yuzuri.git}"
 YUZURI_COMMIT=930785f23ee5eb090ebbc947f40dada1dddf56fd
 sglang_patches=()
 for f in "$here"/patches/sglang-v41/[0-9][0-9]-*.patch; do sglang_patches+=("sglang-v41/$(basename "$f")"); done
+yuzuri_patches=()
+for f in "$here"/patches/yuzuri/[0-9][0-9]-*.patch; do yuzuri_patches+=("yuzuri/$(basename "$f")"); done
 kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-cache.patch kt-kernel-gguf.patch
             kt-llamafile-iq2xs.patch kt-llamafile-iquants.patch kt-llamafile-iq4lut.patch
             kt-kernel-gguf-kernel-guard.patch kt-kernel-decode-tasks.patch kt-kernel-mxfp4-e8m0-arena.patch
@@ -192,13 +196,20 @@ elif [[ ! -f engram-adapter/librow_store.so || engram-adapter/row_store.cpp -nt 
   g++ -O2 -std=c++17 -shared -fPIC -pthread engram-adapter/row_store.cpp -o engram-adapter/librow_store.so
 fi
 
-step "Yuzuri @ ${YUZURI_COMMIT:0:7} (third_party/yuzuri)"
+yuzuri_state="$(patch_hash "${yuzuri_patches[@]}") ${YUZURI_COMMIT:0:12}"
+step "Yuzuri @ ${YUZURI_COMMIT:0:7} (third_party/yuzuri) with patches/yuzuri"
 if [[ ! -d third_party/yuzuri/.git ]]; then
   git clone --quiet "$YUZURI_REPO" third_party/yuzuri
 fi
 if [[ "$(git -C third_party/yuzuri rev-parse HEAD)" != "$YUZURI_COMMIT" ]]; then
   git -C third_party/yuzuri cat-file -e "$YUZURI_COMMIT^{commit}" 2>/dev/null || git -C third_party/yuzuri fetch --quiet origin
   git -C third_party/yuzuri checkout --quiet --detach "$YUZURI_COMMIT"
+fi
+if ! built_as third_party/yuzuri/.yuzuri-1017-patched "$yuzuri_state"; then
+  git -C third_party/yuzuri checkout --quiet --force "$YUZURI_COMMIT"
+  git -C third_party/yuzuri clean -fdq
+  for p in "${yuzuri_patches[@]}"; do apply_checked third_party/yuzuri "$here/patches/$p"; done
+  echo "$yuzuri_state" > third_party/yuzuri/.yuzuri-1017-patched
 fi
 # The streamed prefill multiplies the MXFP4 experts with llama.cpp's MMQ, a torch extension. The archive has
 # it built for the common GPU archs (serve.sh hands it over); otherwise its llama.cpp sources are fetched,

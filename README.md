@@ -92,13 +92,13 @@ One request at a time.
 
 | | two GPUs | one GPU, both sockets | one GPU, one socket |
 |---|---|---|---|
-| decode, Japanese prose, median of four prompts | 57.5 tok/s | 40.6 tok/s | 23.0 tok/s |
-| prefill, 35,000 tokens | 11.4 s (3,069 tok/s) | 18.4 s (1,903 tok/s) | 35.4 s (989 tok/s) |
+| decode, Japanese prose, median of four prompts | 56.1 tok/s | 40.6 tok/s | 23.0 tok/s |
+| prefill, 35,000 tokens | 11.3 s (3,085 tok/s) | 18.4 s (1,903 tok/s) | 35.4 s (989 tok/s) |
 | the same prompt again, from the prefix cache | 2.0 s | 2.1 s | 6.3 s |
 | server up after | 201 s | 210 s | 195 s |
 | hot expert slots at the first lend | 893 | 223 | 217 |
-| NLL, served | 0.7163 | 0.7192 | 0.7160 |
-| NLL, served minus reference | -0.0022 (SE 0.0045) | +0.0006 (SE 0.0045) | -0.0025 (SE 0.0039) |
+| NLL, served | 0.7168 | 0.7192 | 0.7160 |
+| NLL, served minus reference | -0.0017 (SE 0.0036) | +0.0006 (SE 0.0045) | -0.0025 (SE 0.0039) |
 
 - The three reports are in [reports/](reports/).
 - The server-up times are of launches after the first.

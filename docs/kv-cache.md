@@ -33,7 +33,8 @@ This is Yuzuri's host KV.
 - Each pool layer is one range on remappable memory.
 - Its first pages are on the GPU, as many as the budget holds, and the rest is host memory of the GPU's NUMA node.
 - Requests fill the GPU's pages first.
-- When the whole context fits, as on two 16 GB cards, nothing changes.
+- When the whole pool fits on the GPUs, host KV has nothing to hold and nothing changes.
+- That is one card of 96 GB, which is what this fork runs: the whole pool is on the card, and the pages of it no request holds are what the hot experts are lent into, 4,745 slots at the first lend.
 - Each decode step reads only the 512 entries the indexer picks for each of 8 indexer layers.
 - They are gathered from host memory into a small GPU buffer.
 - The output is bit-identical to the same pool on the GPU.

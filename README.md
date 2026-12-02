@@ -1,6 +1,7 @@
 # DeepSeek-V4.1-Flash-1017 on SGLang + KTransformers + Yuzuri
 
-Run [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) on one machine with 512 GB of RAM and one or two 16 GB GPUs.
+Run [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) on one machine with 512 GB of RAM and one or more SM120 GPUs, from 16 GB to 96 GB.
+The measurements below are of two RTX 5070 Ti 16 GB cards; this fork adds one machine with a single RTX PRO 6000 Blackwell 96 GB and a 32-core Xeon 6.
 
 - The 384 routed experts a layer run on the CPU in the checkpoint's MXFP4, through [KTransformers](https://github.com/kvcache-ai/ktransformers)' kt-kernel.
 - Attention, the hottest experts and the prefill run on the GPUs, through [SGLang](https://github.com/sgl-project/sglang).
@@ -10,16 +11,17 @@ Run [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/De
 
 ## What is in here
 
-SGLang is the public commit `a9a27e92` plus six patches.
-The six patches change the model's own files: `deepseek_v4.py`, its attention kernels and its KV pool.
+SGLang is the public commit `a9a27e92` plus seven patches.
+Six of them change the model's own files: `deepseek_v4.py`, its attention kernels and its KV pool.
+The seventh, `07-tool-name-sanitize`, changes the OpenAI serving adapter, and is the one exception to that rule ([docs/patches.md](docs/patches.md)).
 Nothing else in SGLang is patched.
-Everything else that the launch needs comes from Yuzuri's hooks at startup.
+Everything else that the launch needs comes from Yuzuri's hooks at startup and one patch of `patches/yuzuri/`.
 
 | piece | where it comes from |
 |---|---|
-| SGLang | main at `a9a27e92`, with `patches/sglang-v41/` (six patches) |
+| SGLang | main at `a9a27e92`, with `patches/sglang-v41/` (seven patches) |
 | kt-kernel | KTransformers `ca198c5`, with `patches/kt-*.patch` |
-| Yuzuri | a pinned commit of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched by `setup.sh` |
+| Yuzuri | a pinned commit of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched by `setup.sh` with `patches/yuzuri/` |
 | engram row store | `engram-adapter/`, built by `setup.sh` |
 
 [docs/patches.md](docs/patches.md) lists every patch and its switch.
@@ -63,23 +65,30 @@ Thinking is off unless a request sets `"chat_template_kwargs": {"thinking": true
 
 ## Requirements
 
-- An NVIDIA GPU of 16 GB, SM120 (RTX 50).
-  SM89 (RTX 40) is selected by `03-sm89-attention` but has not been run with this repository.
+- One or more SM120 GPUs (RTX 50), from 16 GB to 96 GB.
+  RTX 5070 Ti 16 GB cards and one RTX PRO 6000 Blackwell Workstation Edition 96 GB have been run with this repository.
+  SM89 (RTX 40) is selected by `03-sm89-attention` but has not been run.
 - 512 GB of RAM.
   The server uses 333 GiB at its peak on two GPUs, measured over one run of `tools/qualify.sh`.
   That is with the 1-byte E8M0 scale arenas and the 2/4-bit packed scale DMA.
   The prebuilt archive of tag `2026-11-14-1514`, which has neither, used 385 GiB in the same run.
+  One 96 GB card peaks at 364 to 374 GiB here, of 498.
   With 256 GB the experts that do not fit are read from the drive ([docs/requirements.md](docs/requirements.md#with-256-gb)).
 - An x86-64 CPU with AVX2.
+  A CPU that also has AMX would pick AMX on its own, and the launch then died at the load before
+  `patches/kt-kernel-backend-by-launch.patch`; `serve.sh` names `KT_MXFP4_BACKEND=avx2` anyway, since only the
+  patched AVX2 kernels carry the streamed prefill.
 - The checkpoint (476 GiB) on an NVMe drive.
   Its random read rate limits the prefill; see [Prefill and the drive](#prefill-and-the-drive).
 - Python 3.12, and CUDA 13 wheels from `requirements.txt` (torch 2.14.1, FlashInfer 0.7.4).
 
-Three host settings are recommended, set as root.
+Four host settings are recommended, set as root.
+`tools/host-prep.sh` sets three of them and installs the headers the kt-kernel build needs; it leaves swap alone.
 
 - `echo advise > /sys/kernel/mm/transparent_hugepage/shmem_enabled`
 - `vm.min_free_kbytes = 8388608`
 - Swap off.
+- `options nvidia_uvm uvm_disable_hmm=1`, in `/etc/modprobe.d/yuzuri-dsv41-nohmm.conf`.
 
 [docs/requirements.md](docs/requirements.md) says what each one is for.
 
@@ -89,6 +98,7 @@ Measured by `tools/qualify.sh` on 2 x EPYC 7452 (2 x 32 cores), 499 GiB of RAM a
 The checkpoint is on a WD Blue SN5100 2TB.
 The software is Ubuntu 26.04, driver 615.71.09, torch 2.14.1 + cu130, FlashInfer 0.7.4 and CUDA toolkit 13.1.
 One request at a time.
+What follows is of this machine until a run is labelled otherwise; [One card of 96 GB](#one-card-of-96-gb) is the machine this fork runs on.
 
 | | two GPUs | one GPU, both sockets | one GPU, one socket |
 |---|---|---|---|
@@ -104,6 +114,7 @@ One request at a time.
 - The server-up times are of launches after the first.
 - The first launch of a setup also compiles kernels and measures the prefill plan.
 - The prefill prompt is 35,000 token ids drawn at random.
+- The prefill row here, and the long-prompt table below, were measured before [the replay fix](#the-replay-bug-of-2026-12-01), on the replay this repository now turns off; the default path costs about 35 percent more.
 - Each decode reply is 1,024 tokens.
 - The NLL is over 24 public-domain texts, against the scores of the checkpoint's own `inference/model.py` (`tools/ref-nll.py`).
 - The reference's mean NLL is 0.7185.
@@ -126,6 +137,34 @@ Decode by kind of text:
 - The hot experts on the GPU are swapped for the ones the text being written routes to most.
 - Code, JSON, math and English spread their routes over more experts than Japanese prose, so the CPU computes more of them.
 
+### One card of 96 GB
+
+Measured on this fork's own host: 1 x Xeon 6 676X (32 cores / 64 threads, AVX-512 and AMX, one NUMA node), 498 GiB of RAM, one RTX PRO 6000 Blackwell Workstation Edition on PCIe 5.0 x16, and the checkpoint on a Samsung 9100 PRO.
+Ubuntu 26.04.1, kernel 7.0.0-44, driver 595.91.07 with the open kernel module and CUDA 13.4 userland.
+kt-kernel's AVX2 experts, every Yuzuri feature on, one request at a time.
+The report of the run is [reports/2026-12-01-rtx-pro-6000.md](reports/2026-12-01-rtx-pro-6000.md).
+
+| | one 96 GB card |
+|---|---|
+| decode, Japanese prose, median of four prompts | 76.2 tok/s (79.6 on the 12-01 launch) |
+| decode, the other texts | 52.9 to 69.3 tok/s |
+| decode, four requests at a time | 116 to 167 tok/s together, 29 to 42 each |
+| prefill, 16,000 tokens, this fork's default path | about 2,480 tok/s |
+| prefill, 35,000 tokens, first / second, on the replay path below | 3,380 / 5,234 tok/s |
+| server up after | 172 s warm (549 s on the first launch of a setup) |
+| server stopped after | 11 s |
+| hot expert slots at the first lend | 4,745 |
+| NLL, served minus reference | -0.0005 (SE 0.0046) |
+| tool calls | 4 of 4 |
+| first token (the deployment's sweep, at 1,000 tokens and longer) | pass, 36 of 36 after the fix (0 of 32 before it) |
+| peak RAM | 364 to 374 GiB of 498 |
+
+- The 76.2 tok/s is the run of `tools/qualify.sh` of 2026-11-30; one stream on the 12-01 launch gave the 79.6.
+- The concurrency line is `SGLANG_MAX_RUNNING_REQUESTS=4`, measured by hand against that server, not by `tools/qualify.sh`.
+- The two prefill rows are of two different paths: the 35,000-token one was taken before the fix below, on the replay this repository now turns off.
+- The KV pool is as long as the context whatever the card, so what a 96 GB card has over that is free pages, and free pages are what hot experts are lent: 4,745 slots against the 893 of two 16 GB cards.
+- The card shows full by design, as the two-card runs did, at 0.87 GiB free at one point; the margin below is what keeps a chunk from asking for the rest of it.
+
 ### Long prompts
 
 Prompts of random token ids, sent one after another to one server, shortest first.
@@ -138,6 +177,19 @@ No prompt shares a prefix with the one before it.
 | 524,288 tokens | 138.3 s (3,790 tok/s) | 239.3 s (2,191 tok/s) | 515.1 s (1,018 tok/s) |
 | 1,000,000 tokens | 292.9 s (3,414 tok/s) | 497.0 s (2,012 tok/s) | 1,022.0 s (978 tok/s) |
 
+### The replay bug of 2026-12-01
+
+On the 96 GB host, every fresh prompt of about 1,000 tokens or more could start its reply mid-word, in another language, or on another topic.
+SGLang's decoder SWA bounded replay is on by default for supported configurations; on this stack it left the last token's state wrong, because the late layers run over the tail of a streamed prefill rather than over every row.
+SGLang's own help says the replay is not numerically equivalent to full prefill.
+Nothing checked it, and the reason is that the KV was right: the NLL request reads prompt logprobs, which makes SGLang run every row, and the other checks use short prompts or read no text at all.
+`serve.sh` now passes `--no-enable-decoder-swa-bounded-replay`; `DSV41_BOUNDED_REPLAY=1` brings the replay back.
+The path that answers the prompt as sent costs about 35 percent of a long prefill: 16,000 tokens at about 2,480 tok/s against about 3,800 tok/s with the replay.
+Decode is unaffected, and a replay that works with this stack would recover the speed.
+The check that catches it is now part of `tools/qualify.sh`: `tools/first-token-check.py` asks the same fresh prompt both ways and compares the first tokens, ten pairs to about 35,000 tokens.
+The deployment's own sweep of this failure (chat requests that must come back `OK`, nine prompt lengths, four each) scored 0 of 32 at prompts of 1,000 tokens and longer before the fix, and 36 of 36 across all nine after.
+What the same host needed beside the replay ships here too: prefill chunks capped at `DSV41_MAX_CHUNK` rows, after one 120,832-row chunk hung the NVIDIA driver; the prefill plan's free-memory margin raised from 128 to 6,144 MiB, after one 78,848-row chunk OOMed the card twice; the UVM HMM switch above; and kt-kernel's AVX2 experts by default.
+
 ### Prefill and the drive
 
 The NVMe drive's random read rate limits the prefill.
@@ -149,7 +201,8 @@ The NVMe drive's random read rate limits the prefill.
 - Prefill reads are offset-sorted, deduplicated and issued at high queue depth while the next chunk warms in the background, so subsequent chunks hit the cache at ~98.7%.
 - A 35,000-token prompt that needs no reads from the drive (one token repeated) prefills in 8.9 s on two GPUs and 17.7 s on one.
 - The drive therefore adds about 2.5 s to the two-GPU prefill above, and 0.7 s on one GPU.
-- 8.9 s and 17.7 s are what a faster drive can approach; no other drive has been measured.
+- 8.9 s and 17.7 s are what a faster drive can approach.
+- The only other drive measured is the 96 GB host's Samsung 9100 PRO, and it never showed as the limit there: its 35,000-token prompt took 8.8 s, and the same prompt again 1.8 s with 34,816 of its tokens from the cache, both on the replay path above.
 
 The state of the drive matters as well.
 
@@ -159,7 +212,11 @@ The state of the drive matters as well.
 
 ## Not covered
 
-- More than one request at a time has not been measured.
+- Concurrency has been measured on the 96 GB card alone, at four requests at a time ([reports/2026-12-01-rtx-pro-6000.md](reports/2026-12-01-rtx-pro-6000.md)).
+  Every other number here is of one request at a time.
+- DSpark, V4.1's MTP head, was tested on that card and left off: a step there verifies six tokens and costs the CPU about three times a plain one, which prose at temperature 1.0 does not earn back, and it crashes on a 131K-token chunk under the prefill planner, unfixed.
+  The chunk cap keeps that shape off the default path.
+- Nothing was measured on kt-kernel's AMX experts, which cannot run this recipe's streamed prefill.
 - An SM89 GPU has not been run with this repository.
 
 ## License

@@ -18,6 +18,8 @@
 | prefix cache | The same 35,000-token prompt, sent twice, is read from the cache the second time. |
 | first token | A plain request begins its reply with the token the same prompt gets when its last prompt logprob is read (`tools/first-token-check.py`). |
 
+Why that last check is there is in [The first-token check](#the-first-token-check).
+
 ## Measured
 
 - Decode on Japanese prose: four prompts, 1,024 tokens each, the median.
@@ -27,6 +29,16 @@
 
 `tools/bench.py` measures the same against a running server.
 `tools/bench.py --prefill-only --lengths 131072,524288,1000000` measures longer prompts; it takes about an hour.
+
+## The first-token check
+
+The two ways of asking one prompt differ in where the late layers read: a request that wants a prompt logprob makes SGLang run every row of the prefill, and a plain request runs the bounded tail of it that SGLang replays from them.
+On 2026-12-01 the state of that tail was wrong on this stack, and the checks above passed anyway.
+The NLL is read with prompt logprobs, so it scored a model whose replies made no sense; the answer and tool-call checks use prompts of a few hundred tokens; the cache check reads timings and token counts and no text; the decode bench measures a rate.
+Replies to fresh prompts of about 1,000 tokens or more could start mid-word, in another language, or on another topic.
+`tools/first-token-check.py` sends ten fresh prompts, from under the length where the replay begins to matter to about 35,000 tokens, both ways, and compares the first token of each reply, allowing a near tie between two openings.
+The deployment's own sweep of this failure (chat requests that must come back `OK`, nine prompt lengths, four each) scored 0 of 32 at prompts of 1,000 tokens and longer before the fix and 36 of 36 across all nine after.
+`serve.sh` starts with the replay off, and this check is what notices if that default is ever lost, to `DSV41_BOUNDED_REPLAY=1` or to an upstream change ([README](../README.md#the-replay-bug-of-2026-12-01)).
 
 ## The NLL
 
@@ -52,7 +64,7 @@ python tools/nll.py compare ref.json served.json
 
 ## Reports
 
-The reports of the test machine are in [reports/](../reports/).
+The reports of the test machine and of this fork's 96 GB host are in [reports/](../reports/).
 Reports from other GPUs, CPUs and drives are welcome as an issue or a pull request.
 
 ## Tests

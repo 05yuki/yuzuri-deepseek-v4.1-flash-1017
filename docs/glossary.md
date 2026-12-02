@@ -27,7 +27,8 @@ The streamed prefill runs the MXFP4 experts through them.
 They come back before decode.
 
 **Chunk.** The part of a long prompt prefilled at once.
-Its size is measured on the first launch of a setup, from the GPU memory that is left.
+Its size is measured on the first launch of a setup, from the GPU memory that is left, and `serve.sh` caps it at
+`DSV41_MAX_CHUNK` rows by default ([patches.md](patches.md)).
 
 **KV pool.** The memory that holds the KV cache, sized for the whole context.
 The lends take only its free pages, so it never shrinks to gain speed.

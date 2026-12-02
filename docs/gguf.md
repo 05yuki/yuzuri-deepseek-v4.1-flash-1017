@@ -62,6 +62,7 @@ The first launch with a GGUF pack compiles CUDA kernels during its warmup.
 The machine and software are those of the [README](../README.md#results).
 The pack is on the same NVMe drive.
 One request at a time, `tools/bench.py`.
+The two prefill rows were taken before [the replay fix](../README.md#the-replay-bug-of-2026-12-01), on the replay this repository now turns off.
 
 | | two GPUs, two sockets | one GPU, one socket (251 GiB) |
 |---|---|---|

@@ -2,10 +2,11 @@
 
 `setup.sh` applies every patch to a pinned public commit and stops when one does not fit.
 
-## SGLang: the six model patches (`patches/sglang-v41/`)
+## SGLang: the seven patches (`patches/sglang-v41/`)
 
 They are applied to SGLang main at `a9a27e92`, in this order.
-They change `python/sglang/srt/models/deepseek_v4.py`, its attention kernels and its KV pool: the model's own files.
+Six of them change the model's own files: `python/sglang/srt/models/deepseek_v4.py`, its helpers under `models/deepseek_common/`, its attention kernels, its KV pool and its engram layer, and the one environment entry they register.
+The seventh is the exception to that rule, and the only patch of `patches/sglang-v41/` outside the model's own files: `07-tool-name-sanitize` changes the OpenAI serving adapter, because a tool name the chat formatter rejects is answered with a 400 before the model is asked anything, and no hook at startup reaches that.
 Nothing else in SGLang is patched; the rest comes from Yuzuri's hooks at startup.
 
 | patch | what it does | switch (`serve.sh` sets it) |
@@ -16,12 +17,17 @@ Nothing else in SGLang is patched; the rest comes from Yuzuri's hooks at startup
 | `04-engram-row-prefetch` | Starts each engram layer's row lookup at the beginning of the forward, on a side stream. | `SGLANG_DSV41_ENGRAM_PREFETCH_ROWS=1` |
 | `05-wo-a-fp8` | Keeps `wo_a` in the checkpoint's FP8 (32 x 32 blocks); decode reads it with an FP8 GEMV. | `SGLANG_DSV4_WO_A_FP8_NATIVE=1` |
 | `06-gguf-keeps-quant-config` | Lets `wo_a` and the token embedding keep a GGUF pack's quantization config, so their GGUF tensors load. | none; a GGUF pack |
+| `07-tool-name-sanitize` | Serves a request whose tool names V4.1's formatter refuses: a name outside `^[a-zA-Z0-9_-]+$`, or a name given twice. Each other character goes to the model as `__`, the first tool of a name wins, and the calls come back under the client's names. | none; always on |
 
 With `05-wo-a-fp8` on, the FP8 path rounds the attention output itself and `01-o-fp8-qdq` covers only the bf16 path (`SGLANG_DSV4_WO_A_FP8_NATIVE=0`).
 
 What each patch answers to in the model is in [model.md](model.md) and [kv-cache.md](kv-cache.md).
 `03-sm89-attention` is described in [sm89.md](sm89.md).
 This repository has not been run on an SM89 GPU.
+`07-tool-name-sanitize` changes no tensor and no kernel.
+It ran live on the 96 GB host against a client whose names are both outside that pattern and repeated, and its tool calls came back under the names it sent, streamed and not ([serving.md](serving.md)).
+It covers the OpenAI chat path; `/v1/responses` is not.
+It ships verbatim as the deployment wrote it, so its added comment begins `# local (2026-12-01):`; the `local` there is this repository's own change to SGLang, kept as a patch.
 
 ## KTransformers: kt-kernel (`patches/kt-*.patch`)
 
@@ -70,3 +76,27 @@ Without one, `lib/llama-mmq.sh` fetches 33 files of llama.cpp at `23b0202`, appl
 `setup.sh` clones [Yuzuri](https://github.com/05yuki/yuzuri) at the commit pinned in `YUZURI_COMMIT` into `third_party/yuzuri` and runs its `setup.sh --package .venv`.
 Yuzuri attaches to SGLang at startup through hooks and changes no file of the SGLang tree.
 The server log lists each hook as on or off.
+
+## Yuzuri: the fork's patches (`patches/yuzuri/`)
+
+They are applied to the pinned commit, checked against it before they are applied, and a patch that does not fit stops the setup, as the others do.
+
+| patch | what it does | switch (`serve.sh` sets it) |
+|---|---|---|
+| `01-prefill-plan-margin` | Gives the prefill planner a wider margin and a ceiling: its free-memory margin goes from 128 MiB to 6,144 MiB, and no chunk is planned above `DSV41_MAX_CHUNK` rows. | `DSV41_MAX_CHUNK` (32,768 rows; `0` for no cap) |
+
+The margin is what the plan leaves of the free memory beside a chunk's fitted cost, and Yuzuri hardcodes 128 MiB of it in `tools/serve.py`.
+On one card of 96 GB that proved about 4 GiB short of the truth: a prompt of 78,105 tokens came as one chunk of 78,848 rows with nothing else running, and `flash_mla` v41 asked for 4.77 GiB while the card had 2.3 GiB left.
+The server died on it twice, the second time while the client was already retrying.
+The patch writes 6,144 MiB, and the margin is not read from the environment.
+
+The cap answers the same excess one size up.
+A prompt of 119,933 tokens went out as one chunk of 120,832 rows, the GPU faulted for host memory that CUDA had never been told of, and the driver's HMM fault handler oopsed: the card held at 100 percent with its memory taken, one scheduler thread stuck in `munmap`, and only a reboot recovered the machine.
+[requirements.md](requirements.md#host-settings) has the host switch that turns such an access into a CUDA error instead.
+
+The cap costs about a fifth of the speed of a long warm prefill: the warmup measured 5,189 tok/s at 32,768 rows against 6,560 at 131,072, both on the replay path.
+In use after it, a prompt of about 124K tokens prefilled at about 6,300 tok/s in four chunks of about 30K rows once its first chunk was through, and a prompt of 53K tokens at about 4,800 tok/s, the same replay path.
+Both were taken before 16:16 on 2026-12-01, when the replay was still on: on the default path a 16,000-token prompt measures about 2,480 tok/s ([README](../README.md#the-replay-bug-of-2026-12-01)).
+The cap also keeps DSpark's crash on a 131K chunk off every default path.
+
+The LUT prewarm of the same deployment is not carried: Yuzuri took it upstream as `72d3e2f`.

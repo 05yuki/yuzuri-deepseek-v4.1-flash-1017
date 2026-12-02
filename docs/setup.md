@@ -80,13 +80,15 @@ Yuzuri reads the checkpoint and the machine and plans the launch (`third_party/y
 - `--no-enable-decoder-swa-bounded-replay`, so that a long prompt's reply is the one the whole prefill was computed for.
 - `KT_MXFP4_BACKEND=avx2`, the CPU expert kernels that carry the streamed prefill.
 - `DSV41_MAX_CHUNK=32768`, with the plan margin of `patches/yuzuri/` behind it ([patches.md](patches.md)).
+- `DSV41_MTP=3`, the checkpoint's DSpark head: three tokens drafted and verified a step; `0` turns it off, and `swa-lend` is left off while it is on ([README](../README.md#one-card-of-96-gb)).
+- `--sleep-on-idle`, and a `/health` that generates nothing: an idle server holds the card at about 11 W, not at full clocks.
 
 Logs go to `logs/<model>/<timestamp>/`, and `logs/<model>/current` links to the newest launch.
 `serve.sh --background` returns once the server process is started; `server.pid` in the log directory holds its pid.
 
 The first launch of a setup compiles SGLang's and FlashInfer's kernels and measures the prefill plan.
 Later launches reuse the cache (`.cache/` in the checkout).
-On the test machine later launches were up after 198 s on two GPUs ([README](../README.md#results)), and on the 96 GB card later launches were up after 172 s.
+On the test machine later launches were up after 198 s on two GPUs ([README](../README.md#results)), and on the 96 GB card later launches were up after 166 to 188 s.
 
 ### Variables
 
@@ -111,5 +113,8 @@ On the test machine later launches were up after 198 s on two GPUs ([README](../
 | `DSV41_BOUNDED_REPLAY` | 0 | 1 returns SGLang's decoder SWA bounded replay, which answers a long prompt off a tail of its prefill ([README](../README.md#the-replay-bug-of-2026-12-01)). |
 | `DSV41_MAX_CHUNK` | 32,768 | The most rows of one prefill chunk; `0` is no cap ([patches.md](patches.md)). |
 | `KT_MXFP4_BACKEND` | avx2 | kt-kernel's MXFP4 CPU kernels. An AMX CPU would pick its own class, which has no streamed prefill; `patches/kt-kernel-backend-by-launch.patch` falls to a class that carries it, and `=amx` names the other by hand, which this stack refuses at the load. |
+| `DSV41_MTP` | 3 | DSpark's block size; `0` turns MTP off. With it on, `swa-lend` is left off: both together crash the warmup's second prefill ([report](../reports/2026-12-01-rtx-pro-6000.md)). |
+| `DSV41_SLEEP_ON_IDLE` | 1 | 0 leaves out `--sleep-on-idle`; the scheduler then polls its socket and holds a core while idle. |
+| `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION` | 0 | `/health` answers without generating; `1` makes each probe a one-token generation. |
 
 The switches of the model patches are in [patches.md](patches.md).

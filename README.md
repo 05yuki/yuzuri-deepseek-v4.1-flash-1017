@@ -72,7 +72,7 @@ Thinking is off unless a request sets `"chat_template_kwargs": {"thinking": true
   The server uses 333 GiB at its peak on two GPUs, measured over one run of `tools/qualify.sh`.
   That is with the 1-byte E8M0 scale arenas and the 2/4-bit packed scale DMA.
   The prebuilt archive of tag `2026-11-14-1514`, which has neither, used 385 GiB in the same run.
-  One 96 GB card peaks at 364 to 374 GiB here, of 498.
+  One 96 GB card peaks at 354 to 357 GiB of 498 in the fork's own run (364 to 374 GiB in the deployment's).
   With 256 GB the experts that do not fit are read from the drive ([docs/requirements.md](docs/requirements.md#with-256-gb)).
 - An x86-64 CPU with AVX2.
   A CPU that also has AMX would pick AMX on its own, and the launch then died at the load before
@@ -141,27 +141,30 @@ Decode by kind of text:
 
 Measured on this fork's own host: 1 x Xeon 6 676X (32 cores / 64 threads, AVX-512 and AMX, one NUMA node), 498 GiB of RAM, one RTX PRO 6000 Blackwell Workstation Edition on PCIe 5.0 x16, and the checkpoint on a Samsung 9100 PRO.
 Ubuntu 26.04.1, kernel 7.0.0-44, driver 595.91.07 with the open kernel module and CUDA 13.4 userland.
-kt-kernel's AVX2 experts, every Yuzuri feature on, one request at a time.
+kt-kernel's AVX2 experts, one request at a time; the MTP column is `DSV41_MTP=3` as shipped, with Yuzuri's `swa-lend` left off beside it, and every other Yuzuri feature on.
 The report of the run is [reports/2026-12-01-rtx-pro-6000.md](reports/2026-12-01-rtx-pro-6000.md).
 
 | | one 96 GB card |
 |---|---|
-| decode, Japanese prose, median of four prompts | 76.2 tok/s (79.6 on the 12-01 launch) |
-| decode, the other texts | 52.9 to 69.3 tok/s |
-| decode, four requests at a time | 116 to 167 tok/s together, 29 to 42 each |
-| prefill, 16,000 tokens, this fork's default path | about 2,480 tok/s |
-| prefill, 35,000 tokens, first / second, on the replay path below | 3,380 / 5,234 tok/s |
-| server up after | 172 s warm (549 s on the first launch of a setup) |
-| server stopped after | 11 s |
+| decode, Japanese prose, median of four prompts | 75.2 tok/s plain; 60.4 with MTP (76.2 and 79.6 in the two earlier runs) |
+| decode, the other texts | 58.7 to 71.4 tok/s plain; code, math and JSON reach 73 to 89 with MTP |
+| decode, at a 100K context, plain / MTP | code 72.5 / 110.1, JSON 72.4 / 93.5, prose 75.7 / 65.0 |
+| decode, four requests at a time | 116 to 167 tok/s together, 29 to 42 each (the deployment's run, not re-run here) |
+| prefill, 16,000 tokens, this fork's path | about 2,480 tok/s (the deployment's measure) |
+| prefill, 35,000 tokens, twice, on the correct path | 2,508 / 2,561 tok/s |
+| one 130,000-token prompt, cold, four chunks | 39.0 s |
+| server up after | 166 to 188 s warm (6.5 min on the first launch of a setup) |
+| server stopped after | 17 s |
 | hot expert slots at the first lend | 4,745 |
-| NLL, served minus reference | -0.0005 (SE 0.0046) |
-| tool calls | 4 of 4 |
-| first token (the deployment's sweep, at 1,000 tokens and longer) | pass, 36 of 36 after the fix (0 of 32 before it) |
-| peak RAM | 364 to 374 GiB of 498 |
+| NLL, served minus reference | +0.0009 (tolerance 0.01) |
+| tool calls | 4 of 4, and 6 of 6 with MTP |
+| first token | 10 of 10 pairs in this run (the deployment's sweep: 36 of 36 at 1,000 tokens and longer, 0 of 32 before the fix) |
+| peak RAM | 354 to 357 GiB of 498 |
 
-- The 76.2 tok/s is the run of `tools/qualify.sh` of 2026-11-30; one stream on the 12-01 launch gave the 79.6.
-- The concurrency line is `SGLANG_MAX_RUNNING_REQUESTS=4`, measured by hand against that server, not by `tools/qualify.sh`.
-- The two prefill rows are of two different paths: the 35,000-token one was taken before the fix below, on the replay this repository now turns off.
+- The 75.2 tok/s and every check are the test-plan run of 2026-12-01 22:10–23:50 on the fork; its checks were run one by one against the server, and `tools/qualify.sh` regenerates the shape as one run.
+- The 76.2 tok/s is the run of `tools/qualify.sh` of 2026-11-30; one stream on the 12-01 deployment launch gave the 79.6.
+- The concurrency line is `SGLANG_MAX_RUNNING_REQUESTS=4`, measured by hand against that deployment's server.
+- The 35,000-token correct-path pair is new data; the deployment's 3,380 / 5,234 were taken before the fix below, on the replay this repository now turns off.
 - The KV pool is as long as the context whatever the card, so what a 96 GB card has over that is free pages, and free pages are what hot experts are lent: 4,745 slots against the 893 of two 16 GB cards.
 - The card shows full by design, as the two-card runs did, at 0.87 GiB free at one point; the margin below is what keeps a chunk from asking for the rest of it.
 
@@ -184,7 +187,7 @@ SGLang's decoder SWA bounded replay is on by default for supported configuration
 SGLang's own help says the replay is not numerically equivalent to full prefill.
 Nothing checked it, and the reason is that the KV was right: the NLL request reads prompt logprobs, which makes SGLang run every row, and the other checks use short prompts or read no text at all.
 `serve.sh` now passes `--no-enable-decoder-swa-bounded-replay`; `DSV41_BOUNDED_REPLAY=1` brings the replay back.
-The path that answers the prompt as sent costs about 35 percent of a long prefill: 16,000 tokens at about 2,480 tok/s against about 3,800 tok/s with the replay.
+The path that answers the prompt as sent costs about 35 percent of a long prefill: 16,000 tokens at about 2,480 tok/s against about 3,800 tok/s with the replay, and 35,000 tokens at 2,508 / 2,561 tok/s in the fork's own run.
 Decode is unaffected, and a replay that works with this stack would recover the speed.
 The check that catches it is now part of `tools/qualify.sh`: `tools/first-token-check.py` asks the same fresh prompt both ways and compares the first tokens, ten pairs to about 35,000 tokens.
 The deployment's own sweep of this failure (chat requests that must come back `OK`, nine prompt lengths, four each) scored 0 of 32 at prompts of 1,000 tokens and longer before the fix, and 36 of 36 across all nine after.
@@ -203,6 +206,7 @@ The NVMe drive's random read rate limits the prefill.
 - The drive therefore adds about 2.5 s to the two-GPU prefill above, and 0.7 s on one GPU.
 - 8.9 s and 17.7 s are what a faster drive can approach.
 - The only other drive measured is the 96 GB host's Samsung 9100 PRO, and it never showed as the limit there: its 35,000-token prompt took 8.8 s, and the same prompt again 1.8 s with 34,816 of its tokens from the cache, both on the replay path above.
+- On the correct path the same host prefilled 35,000 tokens in 14.0 s and 13.7 s (2,508 and 2,561 tok/s), the drive still not the limit.
 
 The state of the drive matters as well.
 
@@ -214,8 +218,10 @@ The state of the drive matters as well.
 
 - Concurrency has been measured on the 96 GB card alone, at four requests at a time ([reports/2026-12-01-rtx-pro-6000.md](reports/2026-12-01-rtx-pro-6000.md)).
   Every other number here is of one request at a time.
-- DSpark, V4.1's MTP head, was tested on that card and left off: a step there verifies six tokens and costs the CPU about three times a plain one, which prose at temperature 1.0 does not earn back, and it crashes on a 131K-token chunk under the prefill planner, unfixed.
-  The chunk cap keeps that shape off the default path.
+- DSpark, V4.1's MTP head, is on by default at block 3 (`DSV41_MTP=3`; `0` turns it off): a step drafts three tokens and verifies them in one pass, so the CPU reads the experts of every drafted token.
+  The trade is per kind of text, at temperature 1: code, math and JSON gain about 10 to 33 percent, and code and JSON at a 100K context about 29 to 52 percent; prose loses 10 to 20 percent ([report](reports/2026-12-01-rtx-pro-6000.md)).
+  With MTP on, `serve.sh` leaves Yuzuri's `swa-lend` off: both together die on the warmup's second prefill with an illegal memory access.
+  The 131K-chunk crash seen on the earlier deployment build stays off the default path through `DSV41_MAX_CHUNK`.
 - Nothing was measured on kt-kernel's AMX experts, which cannot run this recipe's streamed prefill.
 - An SM89 GPU has not been run with this repository.
 

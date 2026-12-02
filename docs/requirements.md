@@ -11,7 +11,7 @@ The rest of the GPU memory is working room, and each use of it shrinks when ther
 - The server uses 333 GiB at its peak on two GPUs, measured over one run of `tools/qualify.sh`.
 - That is with the 1-byte E8M0 scale arenas and the 2/4-bit packed scale DMA.
 - The prebuilt archive of tag `2026-11-14-1514`, which has neither, used 385 GiB in the same run.
-- One card of 96 GB peaks higher: 364 to 374 GiB of 498 at the launched server, over the runs of [the 12-01 report](../reports/2026-12-01-rtx-pro-6000.md), since the experts the card lends are held in RAM as well.
+- One card of 96 GB peaks higher: 354 to 357 GiB of 498 in the fork's own run, 364 to 374 over the deployment's runs ([the 12-01 report](../reports/2026-12-01-rtx-pro-6000.md)), since the experts the card lends are held in RAM as well.
 - Most of it is the MXFP4 CPU experts on 2 MB pages.
 - The prefix cache's copy in host memory adds about 5 GiB a GPU.
 - Yuzuri makes one expert pool per NUMA node and uses every physical core.

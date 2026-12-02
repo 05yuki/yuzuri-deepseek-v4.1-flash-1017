@@ -41,6 +41,8 @@ A feature that needs another one goes off with it.
 - `kv-lend-plan` off takes `swa-lend`, `hot-lend` and `host-kv` off with it.
 - `stream-prefill` off takes `stream-mmq`, `expert-cache`, `prefill-lend` and the `kv-lend-plan` group off with it.
   The prefill then runs on the CPU, so that row's prompt is 4,096 tokens.
+- With `DSV41_MTP` on (the default) `serve.sh` leaves `swa-lend` off: both together crash the warmup's second prefill.
+  The rows above were measured without MTP.
 
 ## What each feature is for
 
@@ -97,4 +99,4 @@ No difference was measured at these short contexts.
 - `cutile-nvfp4` does not apply to this checkpoint.
 
 The rows above are all of the test machine's two 16 GB cards.
-The same set, every feature on, decodes at 76.2 tok/s on this fork's one 96 GB card with kt-kernel's AVX2 experts ([report](../reports/2026-12-01-rtx-pro-6000.md)).
+The same set decodes at 75.2 tok/s on this fork's one 96 GB card with kt-kernel's AVX2 experts, 60.4 with `DSV41_MTP=3` for prose and 73 to 89 for code, math and JSON ([report](../reports/2026-12-01-rtx-pro-6000.md)).

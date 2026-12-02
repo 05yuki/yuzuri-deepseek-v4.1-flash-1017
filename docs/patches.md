@@ -97,6 +97,6 @@ A prompt of 119,933 tokens went out as one chunk of 120,832 rows, the GPU faulte
 The cap costs about a fifth of the speed of a long warm prefill: the warmup measured 5,189 tok/s at 32,768 rows against 6,560 at 131,072, both on the replay path.
 In use after it, a prompt of about 124K tokens prefilled at about 6,300 tok/s in four chunks of about 30K rows once its first chunk was through, and a prompt of 53K tokens at about 4,800 tok/s, the same replay path.
 Both were taken before 16:16 on 2026-12-01, when the replay was still on: on the default path a 16,000-token prompt measures about 2,480 tok/s ([README](../README.md#the-replay-bug-of-2026-12-01)).
-The cap also keeps DSpark's crash on a 131K chunk off every default path.
+The cap also keeps single chunks of a 131K prompt and beyond off every default path, where MTP once crashed.
 
 The LUT prewarm of the same deployment is not carried: Yuzuri took it upstream as `72d3e2f`.

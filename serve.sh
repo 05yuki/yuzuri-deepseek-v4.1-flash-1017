@@ -13,7 +13,7 @@
 # by 03-sm89-attention but unrun. One card works, and the launch plans itself for the room that card has.
 set -Eeuo pipefail
 export LC_ALL=C PYTHONUNBUFFERED=1
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"  # the real path: the venv and yuzuri.pth name it, not a symlink to it
 mode="${1:---foreground}"
 if [[ "$mode" != "--foreground" && "$mode" != "--background" ]]; then
   echo "Usage: MODEL=<checkpoint dir> $0 [--foreground|--background]" >&2
@@ -157,6 +157,17 @@ extra_gib="$DSV41_CACHE_GIB"
 [[ "${DSV41_HICACHE:-1}" != "0" ]] && extra_gib=$(( extra_gib + 3 * ${DSV41_HICACHE_RATIO:-2} * ${SGLANG_TP:-$n_gpus} ))
 args+=(--host-extra-gb "$extra_gib")
 # SGLANG_HOST=0.0.0.0 serves other machines too; then set SGLANG_API_KEY, which every request must carry
+# MTP: V4.1's three mtp.* layers are a DSpark draft head (7.7 GB on the GPU, read from the checkpoint).
+# DSV41_MTP=<block size> drafts that many tokens a step and verifies them in one pass; 0 = off; default 3.
+# One RTX PRO 6000, temperature 1, one stream (2026-12-01): code +25 %, math +26 %, JSON +33 % at short context,
+# code +52 % and JSON +29 % at 100K; prose -10 to -20 % (each verify reads the CPU experts of every drafted token).
+# A separate variable, because the gate sets SGLANG_EXTRA_ARGS itself.
+# With MTP, Yuzuri's swa-lend is left out: with it on, the second warmup prefill (12,296 tokens) dies with an
+# illegal memory access, every time; with it off the full test set passes (prefix cache to 130K, NLL, first token).
+if [[ "${DSV41_MTP:-3}" != "0" ]]; then
+  args+=(--server-arg="--speculative-algorithm DSPARK --speculative-dspark-block-size ${DSV41_MTP:-3}")
+  [[ ",${YUZURI_WITHOUT:-}," == *,swa-lend,* ]] || YUZURI_WITHOUT="${YUZURI_WITHOUT:+$YUZURI_WITHOUT,}swa-lend"
+fi
 # YUZURI_WITHOUT=<features>: a launch without some of Yuzuri's features (docs/features.md measures each this way)
 [[ -n "${YUZURI_WITHOUT:-}" ]] && args+=(--without "$YUZURI_WITHOUT")
 [[ -n "${SGLANG_API_KEY:-}" ]] && args+=(--server-arg="--api-key $SGLANG_API_KEY")
@@ -167,6 +178,16 @@ args+=(--host-extra-gb "$extra_gib")
 # another language or on another topic. The KV is right, so a request that reads the last prompt logprob, which
 # computes every row, answers right and the NLL check passes. Off costs about 35 % of long-prompt prefill speed.
 [[ "${DSV41_BOUNDED_REPLAY:-0}" != "1" ]] && args+=(--server-arg="--no-enable-decoder-swa-bounded-replay")
+# The scheduler waits on its request socket while it has nothing to do (DSV41_SLEEP_ON_IDLE=0: SGLang's default,
+# a loop that polls about 7,000 times a second and holds a core at 100 %; with the wait, 3 loops a second). A request
+# wakes the wait at once. SGLANG_EMPTY_CACHE_INTERVAL stays unset, so idle frees no GPU memory (the hot lend keeps its
+# experts).
+[[ "${DSV41_SLEEP_ON_IDLE:-1}" != "0" ]] && args+=(--server-arg="--sleep-on-idle")
+# /health answers without generating a token (still 503 while starting or shutting down; /health_generate still
+# generates). llm-gated probes every engine's /health once a second: as a 1-token generation that was a model pass a
+# second, which kept the card at full clocks (~90 W idle) and woke the 30 CPU expert threads into ~4.5 cores of spin.
+# A hung but living scheduler is then caught by SGLang's watchdog (--watchdog-timeout), not by the gate's probe.
+export SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION="${SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION:-0}"
 # Yuzuri's front.py passes its serve.py arguments (port, host, log-dir, YUZURI_PARK=1, --beside, ...) here
 if [[ -n "${YUZURI_SERVE_ARGS:-}" ]]; then
   mapfile -d '' -t yuzuri_serve_args < <(

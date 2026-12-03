@@ -1,7 +1,7 @@
 # DeepSeek-V4.1-Flash-1017 on SGLang + KTransformers + Yuzuri
 
-Run [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) on one machine with 512 GB of RAM and one or more SM120 GPUs, from 16 GB to 96 GB.
-The measurements below are of two RTX 5070 Ti 16 GB cards; this fork adds one machine with a single RTX PRO 6000 Blackwell 96 GB and a 32-core Xeon 6.
+This fork runs [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) on one machine that meets its requirement: **512 GB of RAM and one NVIDIA RTX PRO 6000 Blackwell Workstation Edition (96 GB)**, with a 32-core Xeon 6.
+The upstream recipe also runs on other SM120 cards (RTX 50) from 16 GB to 96 GB; the measurements of two RTX 5070 Ti 16 GB cards are kept below for comparison.
 
 - The 384 routed experts a layer run on the CPU in the checkpoint's MXFP4, through [KTransformers](https://github.com/kvcache-ai/ktransformers)' kt-kernel.
 - Attention, the hottest experts and the prefill run on the GPUs, through [SGLang](https://github.com/sgl-project/sglang).
@@ -65,15 +65,15 @@ Thinking is off unless a request sets `"chat_template_kwargs": {"thinking": true
 
 ## Requirements
 
-- One or more SM120 GPUs (RTX 50), from 16 GB to 96 GB.
-  RTX 5070 Ti 16 GB cards and one RTX PRO 6000 Blackwell Workstation Edition 96 GB have been run with this repository.
-  SM89 (RTX 40) is selected by `03-sm89-attention` but has not been run.
-- 512 GB of RAM.
+- **512 GB of RAM and one NVIDIA RTX PRO 6000 Blackwell Workstation Edition (96 GB).**
+  This fork is built and measured for that machine; [One card of 96 GB](#one-card-of-96-gb) is its run.
   The server uses 333 GiB at its peak on two GPUs, measured over one run of `tools/qualify.sh`.
   That is with the 1-byte E8M0 scale arenas and the 2/4-bit packed scale DMA.
   The prebuilt archive of tag `2026-11-14-1514`, which has neither, used 385 GiB in the same run.
   One 96 GB card peaks at 354 to 357 GiB of 498 in the fork's own run (364 to 374 GiB in the deployment's).
   With 256 GB the experts that do not fit are read from the drive ([docs/requirements.md](docs/requirements.md#with-256-gb)).
+- Other SM120 GPUs (RTX 50), from 16 GB to 96 GB, also run with this repository, including two RTX 5070 Ti 16 GB cards.
+  SM89 (RTX 40) is selected by `03-sm89-attention` but has not been run.
 - An x86-64 CPU with AVX2.
   A CPU that also has AMX would pick AMX on its own, and the launch then died at the load before
   `patches/kt-kernel-backend-by-launch.patch`; `serve.sh` names `KT_MXFP4_BACKEND=avx2` anyway, since only the
@@ -99,6 +99,19 @@ The checkpoint is on a WD Blue SN5100 2TB.
 The software is Ubuntu 26.04, driver 615.71.09, torch 2.14.1 + cu130, FlashInfer 0.7.4 and CUDA toolkit 13.1.
 One request at a time.
 What follows is of this machine until a run is labelled otherwise; [One card of 96 GB](#one-card-of-96-gb) is the machine this fork runs on.
+
+On the required machine (512 GB of RAM, one RTX PRO 6000 Blackwell 96 GB), one request at a time, the headline results are:
+
+| | one RTX PRO 6000 (96 GB) |
+|---|---|
+| decode, Japanese prose, median of four prompts | 75.2 tok/s |
+| decode, other texts | 58.7 to 71.4 tok/s |
+| prefill, 35,000 tokens, correct path | 2,508 / 2,561 tok/s |
+| cold 130,000-token prompt | 39.0 s |
+| server up after / stopped after | 166 to 188 s / 17 s |
+| peak RAM | 354 to 357 GiB of 498 |
+
+The full table, by kind of text, with and without MTP, is in [One card of 96 GB](#one-card-of-96-gb).
 
 | | two GPUs | one GPU, both sockets | one GPU, one socket |
 |---|---|---|---|

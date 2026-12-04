@@ -1,6 +1,6 @@
 # Test plan: the fork on one 96 GB card (llm1), for a test agent that does not live on the box
 
-This document is the test plan for the qi-wip fork: what to run on llm1 (Xeon 6 676X, 32 cores one node,
+This document is the test plan for this fork (branch `feat_rtxpro6000`): what to run on llm1 (Xeon 6 676X, 32 cores one node,
 498 GiB RAM, one RTX PRO 6000 Blackwell 96 GB, driver 595.91.07 open module, Ubuntu 26.04.1,
 checkpoint at /mnt/data1/llm/models/DeepSeek-V4.1-Flash-1017), in what order, and what each step must show.
 

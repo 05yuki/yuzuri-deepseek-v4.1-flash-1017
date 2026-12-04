@@ -11,9 +11,11 @@ The upstream recipe also runs on other SM120 cards (RTX 50) from 16 GB to 96 GB;
 
 ## What is in here
 
-SGLang is the public commit `a9a27e92` plus seven patches.
+SGLang is the public commit `a9a27e92` plus eight patches.
 Six of them change the model's own files: `deepseek_v4.py`, its attention kernels and its KV pool.
-The seventh, `07-tool-name-sanitize`, changes the OpenAI serving adapter, and is the one exception to that rule ([docs/patches.md](docs/patches.md)).
+The seventh, `07-tool-name-sanitize`, changes the OpenAI serving adapter.
+The eighth, `08-mm-token-scoped-kv-cache`, changes how the scheduler files prompts with images in the prefix cache.
+They are the two exceptions to that rule ([docs/patches.md](docs/patches.md)).
 Nothing else in SGLang is patched.
 Everything else that the launch needs comes from Yuzuri's hooks at startup and one patch of `patches/yuzuri/`.
 

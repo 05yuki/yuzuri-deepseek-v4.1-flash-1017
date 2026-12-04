@@ -149,6 +149,13 @@ args+=(--tp "${SGLANG_TP:-$n_gpus}")
 if [[ "${DSV41_HICACHE:-1}" != "0" ]]; then
   args+=(--server-arg="--enable-hierarchical-cache --hicache-write-policy write_back --hicache-ratio ${DSV41_HICACHE_RATIO:-2}")
 fi
+# A prompt with images reads its text from the cache up to the first image that changed (patches/sglang-v41/08).
+# SGLang's own rule files a request's whole prefix under its full list of images, so a conversation that gains one
+# image computes its whole prompt again: on 2026-12-03 a Claude Code session with screenshots did that 16 times in
+# 3 hours, 28 s at 110K tokens up to 2 min at 415K, the other streams paused each time. With this on, each image's pad
+# tokens (four 62-bit values from its 256-bit identity) tell the images apart, and a hit never ends among an image's
+# first four. SGLANG_MM_TOKEN_SCOPED_KV_CACHE=0 restores SGLang's rule.
+export SGLANG_MM_TOKEN_SCOPED_KV_CACHE="${SGLANG_MM_TOKEN_SCOPED_KV_CACHE:-1}"
 # RAM this launch takes beside the experts and Yuzuri's own count: the engram row cache, and HiCache's pages
 # (3 GiB a rank per unit of the ratio: the 6 GiB a rank at ratio 2 is a 16 GB card's mapped pool; a card with
 # more room maps more). Yuzuri reads this count only when the experts do not fit in RAM (one socket of 256 GB):

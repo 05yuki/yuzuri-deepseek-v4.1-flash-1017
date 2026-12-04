@@ -2,11 +2,13 @@
 
 `setup.sh` applies every patch to a pinned public commit and stops when one does not fit.
 
-## SGLang: the seven patches (`patches/sglang-v41/`)
+## SGLang: the eight patches (`patches/sglang-v41/`)
 
 They are applied to SGLang main at `a9a27e92`, in this order.
 Six of them change the model's own files: `python/sglang/srt/models/deepseek_v4.py`, its helpers under `models/deepseek_common/`, its attention kernels, its KV pool and its engram layer, and the one environment entry they register.
-The seventh is the exception to that rule, and the only patch of `patches/sglang-v41/` outside the model's own files: `07-tool-name-sanitize` changes the OpenAI serving adapter, because a tool name the chat formatter rejects is answered with a 400 before the model is asked anything, and no hook at startup reaches that.
+The seventh and eighth are the exceptions to that rule, the only patches of `patches/sglang-v41/` outside the model's own files.
+`07-tool-name-sanitize` changes the OpenAI serving adapter, because a tool name the chat formatter rejects is answered with a 400 before the model is asked anything, and no hook at startup reaches that.
+`08-mm-token-scoped-kv-cache` changes how the scheduler files a prompt with images in the prefix cache (`managers/schedule_batch.py`, `mem_cache/common.py`) and registers its switch in `environ.py`.
 Nothing else in SGLang is patched; the rest comes from Yuzuri's hooks at startup.
 
 | patch | what it does | switch (`serve.sh` sets it) |
@@ -18,6 +20,7 @@ Nothing else in SGLang is patched; the rest comes from Yuzuri's hooks at startup
 | `05-wo-a-fp8` | Keeps `wo_a` in the checkpoint's FP8 (32 x 32 blocks); decode reads it with an FP8 GEMV. | `SGLANG_DSV4_WO_A_FP8_NATIVE=1` |
 | `06-gguf-keeps-quant-config` | Lets `wo_a` and the token embedding keep a GGUF pack's quantization config, so their GGUF tensors load. | none; a GGUF pack |
 | `07-tool-name-sanitize` | Serves a request whose tool names V4.1's formatter refuses: a name outside `^[a-zA-Z0-9_-]+$`, or a name given twice. Each other character goes to the model as `__`, the first tool of a name wins, and the calls come back under the client's names. | none; always on |
+| `08-mm-token-scoped-kv-cache` | Lets a prompt with images read its text from the prefix cache up to the first image that changed. SGLang's own rule files a request's whole prefix under its full list of images, so a conversation that gains an image computes its whole prompt again. With the switch on, each image's pad tokens (four 62-bit values from its 256-bit identity) tell the images apart, and a reused prefix never ends among an image's first four pad tokens. A request whose images cannot show that in their pad tokens keeps SGLang's rule. | `SGLANG_MM_TOKEN_SCOPED_KV_CACHE=1` |
 
 With `05-wo-a-fp8` on, the FP8 path rounds the attention output itself and `01-o-fp8-qdq` covers only the bf16 path (`SGLANG_DSV4_WO_A_FP8_NATIVE=0`).
 
@@ -28,6 +31,15 @@ This repository has not been run on an SM89 GPU.
 It ran live on the 96 GB host against a client whose names are both outside that pattern and repeated, and its tool calls came back under the names it sent, streamed and not ([serving.md](serving.md)).
 It covers the OpenAI chat path; `/v1/responses` is not.
 It ships verbatim as the deployment wrote it, so its added comment begins `# local (2026-12-01):`; the `local` there is this repository's own change to SGLang, kept as a patch.
+
+`08-mm-token-scoped-kv-cache` comes from the 96 GB host on 2026-12-03.
+A Claude Code session with screenshots computed its whole prompt again 16 times in 3 hours, 28 s at 110K tokens up to 2 min at 415K, and the other streams paused each time.
+SGLang added its rule in sgl-project/sglang#47120 and documents what it costs.
+Without the switch the patch changes nothing.
+`tools/test_mm_token_scoped_kv.py` checks it on the CPU against SGLang's simulated radix cache, with pages of 1, 16 and 256 tokens.
+In those tests the text before a changed image is shared, and a change to a second image keeps the first image's prefix.
+The same image again reuses everything, and an image whose first one to three pad tokens collide with another's is never reused.
+It has not served a live request yet.
 
 ## KTransformers: kt-kernel (`patches/kt-*.patch`)
 

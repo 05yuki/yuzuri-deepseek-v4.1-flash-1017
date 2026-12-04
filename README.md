@@ -38,7 +38,7 @@ MODEL=/models/dsv41-1017 ./serve.sh
 
 - `setup.sh` builds everything inside this directory.
   Re-running it skips the finished steps.
-- `PREBUILT=<archive> ./setup.sh` installs kt-kernel from the archive on this repository's [release page](https://github.com/05yuki/yuzuri-deepseek-v4.1-flash-1017/releases) and skips its build.
+- `PREBUILT=<archive> ./setup.sh` installs kt-kernel from the archive on the upstream recipe's [release page](https://github.com/05yuki/yuzuri-deepseek-v4.1-flash-1017/releases) (this fork publishes no release of its own) and skips its build.
   Without it, the build needs a system CUDA 13 toolkit.
 - `serve.sh` starts one tensor-parallel rank per visible GPU.
   `CUDA_VISIBLE_DEVICES` picks the GPUs.

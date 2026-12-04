@@ -43,7 +43,7 @@ Headers and libraries outside the system paths go in through `CPLUS_INCLUDE_PATH
 
 `PREBUILT=<archive> ./setup.sh` installs the pieces `setup.sh` otherwise compiles.
 
-- The archive is on this repository's [release page](https://github.com/05yuki/yuzuri-deepseek-v4.1-flash-1017/releases), with its SHA-256 beside it (36 MB).
+- The archive is on the upstream recipe's [release page](https://github.com/05yuki/yuzuri-deepseek-v4.1-flash-1017/releases); this fork publishes no release of its own, with its SHA-256 beside it (36 MB).
 - It holds kt-kernel with six CPU variants (AVX2, AVX-512 base / VNNI / VBMI / BF16, AMX); one is picked at import, and `serve.sh` asks for AVX2.
 - It holds the streamed prefill's MMQ extension for GPU archs sm89, sm90, sm100 and sm120.
 - It holds the engram row store and hwloc.

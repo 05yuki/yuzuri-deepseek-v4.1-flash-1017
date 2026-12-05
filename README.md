@@ -73,7 +73,7 @@ Thinking is off unless a request sets `"chat_template_kwargs": {"thinking": true
 - An x86-64 CPU with AVX2.
 - The checkpoint (476 GiB) on an NVMe drive.
   Its random read rate limits the prefill; see [Prefill and the drive](#prefill-and-the-drive).
-- Python 3.12, and CUDA 13 wheels from `requirements.txt` (torch 2.14.1, FlashInfer 0.7.4).
+- Python 3.12, and CUDA 13 wheels from `requirements.txt` (torch 2.14.1, FlashInfer 0.7.5.post1).
 
 Three host settings are recommended, set as root.
 
@@ -87,18 +87,18 @@ Three host settings are recommended, set as root.
 
 Measured by `tools/qualify.sh` on 2 x EPYC 7452 (2 x 32 cores), 499 GiB of RAM and RTX 5070 Ti 16 GB cards on PCIe 4.0 x16.
 The checkpoint is on a WD Blue SN5100 2TB.
-The software is Ubuntu 26.04, driver 615.71.09, torch 2.14.1 + cu130, FlashInfer 0.7.4 and CUDA toolkit 13.1.
+The software is Ubuntu 26.04, driver 615.71.09, torch 2.14.1 + cu130, FlashInfer 0.7.5.post1 and CUDA toolkit 13.1.
 One request at a time.
 
 | | two GPUs | one GPU, both sockets | one GPU, one socket |
 |---|---|---|---|
-| decode, Japanese prose, median of four prompts | 56.1 tok/s | 40.6 tok/s | 23.0 tok/s |
-| prefill, 35,000 tokens | 11.3 s (3,085 tok/s) | 18.4 s (1,903 tok/s) | 35.4 s (989 tok/s) |
-| the same prompt again, from the prefix cache | 2.0 s | 2.1 s | 6.3 s |
-| server up after | 201 s | 210 s | 195 s |
-| hot expert slots at the first lend | 893 | 223 | 217 |
-| NLL, served | 0.7168 | 0.7192 | 0.7160 |
-| NLL, served minus reference | -0.0017 (SE 0.0036) | +0.0006 (SE 0.0045) | -0.0025 (SE 0.0039) |
+| decode, Japanese prose, median of four prompts | 59.0 tok/s | 41.1 tok/s | 24.5 tok/s |
+| prefill, 35,000 tokens | 10.7 s (3,272 tok/s) | 23.3 s (1,499 tok/s) | 32.8 s (1,066 tok/s) |
+| the same prompt again, from the prefix cache | 2.0 s | 2.1 s | 6.0 s |
+| server up after | 298 s | 355 s | 1,032 s |
+| hot expert slots at the first lend | 906 | 241 | 251 |
+| NLL, served | 0.7149 | 0.7206 | 0.7183 |
+| NLL, served minus reference | -0.0037 (SE 0.0042) | +0.0021 (SE 0.0038) | -0.0002 (SE 0.0040) |
 
 - The three reports are in [reports/](reports/).
 - The server-up times are of launches after the first.
@@ -116,12 +116,12 @@ Decode by kind of text:
 
 | text | two GPUs | one GPU, both sockets | one GPU, one socket |
 |---|---|---|---|
-| Chinese prose | 52.2 tok/s | 35.2 tok/s | 19.7 tok/s |
-| English prose | 47.0 tok/s | 34.8 tok/s | 17.7 tok/s |
-| English technical prose | 40.9 tok/s | 33.3 tok/s | 15.9 tok/s |
-| math | 47.1 tok/s | 35.2 tok/s | 18.1 tok/s |
-| JSON | 44.3 tok/s | 34.0 tok/s | 17.2 tok/s |
-| Python code | 41.5 tok/s | 32.8 tok/s | 15.2 tok/s |
+| Chinese prose | 53.6 tok/s | 36.3 tok/s | 20.1 tok/s |
+| English prose | 47.9 tok/s | 35.4 tok/s | 18.5 tok/s |
+| English technical prose | 42.2 tok/s | 33.7 tok/s | 16.0 tok/s |
+| math | 47.2 tok/s | 35.0 tok/s | 18.2 tok/s |
+| JSON | 46.0 tok/s | 34.2 tok/s | 17.6 tok/s |
+| Python code | 42.3 tok/s | 32.9 tok/s | 15.5 tok/s |
 
 - The hot experts on the GPU are swapped for the ones the text being written routes to most.
 - Code, JSON, math and English spread their routes over more experts than Japanese prose, so the CPU computes more of them.

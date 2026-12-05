@@ -90,6 +90,7 @@ On the test machine later launches were up after 198 s on two GPUs ([README](../
 |---|---|---|
 | `MODEL` | | The checkpoint directory. |
 | `GGUF` | | A GGUF pack directory, served instead of the checkpoint ([gguf.md](gguf.md)). |
+| `YUZURI_PROFILE` | `auto` | Yuzuri profile passed to `--profile` (`auto` or a JSON file from `profile-from-launch.py`). |
 | `YUZURI_WITHOUT` | | Yuzuri features to leave off, comma separated ([features.md](features.md)). |
 | `CUDA_VISIBLE_DEVICES` | all GPUs | The GPUs to use. |
 | `SGLANG_TP` | the visible GPUs | Fewer tensor-parallel ranks than visible GPUs. |

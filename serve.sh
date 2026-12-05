@@ -120,7 +120,7 @@ if [[ -z "${KT_GGUF_MOE_MMQ_PREBUILT:-}" && -d "$here/prebuilt/mmq" ]]; then
 fi
 
 # --- the server's arguments -------------------------------------------------------
-args=(--profile auto --config-dir "$model" --package --venv "$venv"
+args=(--profile "${YUZURI_PROFILE:-auto}" --config-dir "$model" --package --venv "$venv"
       --log-dir "$log_dir" --cache-dir "$here/.cache" --port "$port" --host "${SGLANG_HOST:-127.0.0.1}")
 [[ -n "$gguf" ]] && args+=(--gguf "$gguf" --served-model-name "${SGLANG_SERVED_NAME:-$name}")
 args+=(--tp "${SGLANG_TP:-$n_gpus}")

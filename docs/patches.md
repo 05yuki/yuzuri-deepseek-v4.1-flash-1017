@@ -51,7 +51,7 @@ A prebuilt archive holds the same build ([setup.md](setup.md#prebuilt-pieces)).
 - **Shared expert memory** (`KT_EXPERT_SHM`, on): the experts live in shared memory on 2 MB pages, which the GPU ranks map to stream from.
 - **Placement on the CPU side**: each NUMA part loads the experts the placement assigns to it.
 - **Loader** (`python/utils/loader.py`, `kt-kernel-load-prefetch.py`): safetensors experts are read in parallel, a layer ahead, through the page cache.
-- **Task queue and worker pool**: the GPU stream hands work to the CPU through stream memory operations (`KT_STREAM_MEMOPS`, on), and waiting threads spin briefly before sleeping.
+- **Task queue and worker pool**: the GPU stream hands work to the CPU through stream memory operations (`KT_STREAM_MEMOPS`, on), waiting worker threads spin briefly before sleeping, and the memops poller backs off into a sleep once the GPU goes idle (`KT_MEMOPS_POLL_IDLE_US=100`, `KT_MEMOPS_POLL_IDLE_US_MAX=5000`, `KT_MEMOPS_POLL_GRACE_MS=50`; set `KT_MEMOPS_POLL_IDLE_US=0` to keep the legacy tight spin).
 - **Diagnostics**: `KT_DECODE_PHASES=<calls>` and `KT_TASKQUEUE_TIMING=<syncs>` print where the CPU's time goes.
 - Code for other expert formats also comes with the tree (GGUF, EXL3, BF16).
   `serve.sh` here does not use it, but the build needs it.

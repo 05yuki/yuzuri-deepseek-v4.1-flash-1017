@@ -1,14 +1,17 @@
 diff --git a/kt-kernel/cpu_backend/cpuinfer.h b/kt-kernel/cpu_backend/cpuinfer.h
-index 227187d..1fe919a 100644
+index 227187d..659363f 100644
 --- a/kt-kernel/cpu_backend/cpuinfer.h
 +++ b/kt-kernel/cpu_backend/cpuinfer.h
-@@ -10,8 +10,13 @@
+@@ -10,11 +10,20 @@
  #ifndef CPUINFER_CPUINFER_H
  #define CPUINFER_CPUINFER_H
  
 +#include <dlfcn.h>
++#include <time.h>
 +
++#include <algorithm>
  #include <atomic>
++#include <chrono>
  #include <condition_variable>
 +#include <cstdlib>
 +#include <cstring>
@@ -16,7 +19,11 @@ index 227187d..1fe919a 100644
  #include <functional>
  #include <mutex>
  #include <queue>
-@@ -41,6 +46,7 @@ class CPUInfer {
++#include "kt_knobs.h"
+ #include <thread>
+ #include <vector>
+ #if defined(KTRANSFORMERS_USE_CUDA) || defined(KTRANSFORMERS_USE_CUDA_HOST_CALLBACKS)
+@@ -41,6 +50,7 @@ class CPUInfer {
      printf("CPUInfer[0x%lx]: Hello\n", (intptr_t)this);
      backend_ = new WorkerPool(thread_num);
      task_queue_ = new TaskQueue();
@@ -24,7 +31,7 @@ index 227187d..1fe919a 100644
      for (int i = 0; i < (1 << 16); ++i) {
        ggml_table_f32_f16[i] = GGML_COMPUTE_FP16_TO_FP32(i);
      }
-@@ -49,6 +55,7 @@ class CPUInfer {
+@@ -49,6 +59,7 @@ class CPUInfer {
      printf("CPUInfer[0x%lx]: Hello\n", (intptr_t)this);
      backend_ = new WorkerPool(thread_num, numa_id);
      task_queue_ = new TaskQueue();
@@ -32,7 +39,7 @@ index 227187d..1fe919a 100644
      for (int i = 0; i < (1 << 16); ++i) {
        ggml_table_f32_f16[i] = GGML_COMPUTE_FP16_TO_FP32(i);
      }
-@@ -58,6 +65,7 @@ class CPUInfer {
+@@ -58,6 +69,7 @@ class CPUInfer {
      printf("CPUInfer[0x%lx]: Hello\n", (intptr_t)this);
      backend_ = new WorkerPool(config);
      task_queue_ = new TaskQueue();
@@ -40,7 +47,7 @@ index 227187d..1fe919a 100644
      for (int i = 0; i < (1 << 16); ++i) {
        ggml_table_f32_f16[i] = GGML_COMPUTE_FP16_TO_FP32(i);
      }
-@@ -65,6 +73,10 @@ class CPUInfer {
+@@ -65,6 +77,10 @@ class CPUInfer {
  
    ~CPUInfer() {
      printf("CPUInfer[0x%lx]: Goodbye\n", (intptr_t)this);
@@ -51,7 +58,7 @@ index 227187d..1fe919a 100644
      delete backend_;
      delete task_queue_;
    }
-@@ -93,6 +105,11 @@ class CPUInfer {
+@@ -93,6 +109,11 @@ class CPUInfer {
      void (*func)(void*) = (void (*)(void*))params.first;
      void* args = (void*)params.second;
      *((CPUInfer**)args) = this;
@@ -63,7 +70,7 @@ index 227187d..1fe919a 100644
      cudaLaunchHostFunc((cudaStream_t)user_cuda_stream, (cudaHostFn_t)func, args);
  #endif
    }
-@@ -117,6 +134,13 @@ class CPUInfer {
+@@ -117,6 +138,13 @@ class CPUInfer {
  #if defined(KTRANSFORMERS_USE_CUDA) || defined(KTRANSFORMERS_USE_CUDA_HOST_CALLBACKS) || \
      defined(KTRANSFORMERS_USE_MUSA) || defined(KTRANSFORMERS_USE_ROCM) || defined(KTRANSFORMERS_USE_MACA) || \
      defined(KTRANSFORMERS_USE_ASCEND_NPU)
@@ -77,7 +84,7 @@ index 227187d..1fe919a 100644
      SyncArgs* args = new SyncArgs{this, allow_n_pending};
      cudaLaunchHostFunc((cudaStream_t)user_cuda_stream, (cudaHostFn_t)&sync_, (void*)args);
  #endif
-@@ -125,6 +149,121 @@ class CPUInfer {
+@@ -125,6 +153,143 @@ class CPUInfer {
   public:
    WorkerPool* backend_;
    TaskQueue* task_queue_;
@@ -159,18 +166,26 @@ index 227187d..1fe919a 100644
 +  void memop_poller() {
 +    std::vector<MemopEntry> snap;
 +    uint64_t seen = ~0ull;
++    static std::atomic<int>& idle_us_k = kt_knob("KT_MEMOPS_POLL_IDLE_US", 100);
++    static std::atomic<int>& idle_max_k = kt_knob("KT_MEMOPS_POLL_IDLE_US_MAX", 5000);
++    static std::atomic<int>& grace_ms_k = kt_knob("KT_MEMOPS_POLL_GRACE_MS", 50);
++    long idle_cur = 0;
++    auto last_active = std::chrono::steady_clock::now();
 +    while (!mstop_.load(std::memory_order_relaxed)) {
 +      const uint64_t v = mversion_.load(std::memory_order_acquire);
-+      if (v != seen) {
++      const bool version_changed = (v != seen);
++      if (version_changed) {
 +        std::lock_guard<std::mutex> g(mmtx_);
 +        snap = mentries_;
 +        seen = mversion_.load(std::memory_order_acquire);
 +      }
 +      std::vector<int> retire;
++      bool progress = false;
 +      // Arming order is stream order, so within one scan a submit is handled
 +      // before the sync that follows it.
 +      for (const MemopEntry& e : snap) {
 +        if (*req_host(e.idx) != 1) continue;
++        progress = true;
 +        *req_host(e.idx) = 0;
 +        if (!e.sync) {
 +          e.func(e.args);
@@ -193,6 +208,20 @@ index 227187d..1fe919a 100644
 +          }
 +        }
 +        mversion_.fetch_add(1, std::memory_order_release);
++      }
++      const long idle_us = idle_us_k.load(std::memory_order_relaxed);
++      if (progress || version_changed) {
++        idle_cur = 0;
++        last_active = std::chrono::steady_clock::now();
++      } else if (idle_us > 0) {
++        const auto now = std::chrono::steady_clock::now();
++        const long grace_ms = std::max(0L, (long)grace_ms_k.load(std::memory_order_relaxed));
++        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_active).count() >= grace_ms) {
++          const long idle_max = std::max(idle_us, (long)idle_max_k.load(std::memory_order_relaxed));
++          idle_cur = idle_cur <= 0 ? idle_us : std::min(idle_cur * 2, idle_max);
++          struct timespec ts = {idle_cur / 1000000, (idle_cur % 1000000) * 1000};
++          nanosleep(&ts, nullptr);
++        }
 +      }
 +    }
 +  }

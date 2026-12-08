@@ -1,0 +1,1080 @@
+diff --git a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp b/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp
+--- a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp
++++ b/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp
+@@ -1,17 +1,23 @@
+ /**
+- * @Description  : AVX2 BF16 GEMM kernel with trivial Buffer abstractions
++ * @Description  : AVX2 BF16 GEMM kernel with trivial Buffer abstractions and
++ *                 optional bit-exact Top-15 LUT p12 (12-bit BF16) arena format
+  * @Author       : Claude
+  * @Date         : 2026-03-18
+- * @Version      : 1.0.0
++ * @Version      : 1.1.0
+  * @Copyright (c) 2024 by KVCache.AI, All Rights Reserved.
+  *
+  * Unlike AMX kernels that use packed tile layouts (BufferB with 16x16 transpose),
+  * the AVX2 kernel uses row-major storage for all buffers.
+- * BufferA/B/C are thin wrappers over raw memory with trivial from_mat/to_mat.
++ *
++ * When KT_BF16_P12_ARENA=1, BufferB stores weights directly in bit-exact
++ * Top-15 exponent LUT p12 format (1.5 B/elem + compact escape table, ~0.76x BF16):
++ *   - Saves ~24% host RAM (unified single storage for CPU decode and GPU prefill)
++ *   - Accelerates memory-bound AVX2 CPU decode via VPSHUFB LUT decoding
++ *   - Preserves bit-exact BF16 weight parity (-0.0 canonicalized to +0.0)
+  *
+  * GEMM: C[m,n] = sum_k A[m,k] * B[n,k]
+  *   A: [M, K] row-major BF16 (input activations)
+- *   B: [N, K] row-major BF16 (weights, each row is one output neuron)
++ *   B: [N, K] row-major BF16 or p12 (weights, each row is one output neuron)
+  *   C: [M, N] row-major FP32 (output)
+  **/
+ #ifndef CPUINFER_OPERATOR_AVX2_BF16_GEMM_H
+@@ -20,11 +26,14 @@
+ #include <immintrin.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <cassert>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <memory>
+ #include <tuple>
++#include <vector>
+ 
+ #include "avx2_bf16_utils.hpp"
+ 
+@@ -39,6 +48,116 @@
+   return {start, end};
+ }
+ 
++// ============================================================================
++// Unified Top-15 LUT p12 BF16 Arena Format (shared between CPU AVX2 & GPU CUDA)
++// ============================================================================
++static constexpr uint32_t P12_ARENA_MAGIC = 0x42323150u;  // "P12B" little-endian
++static constexpr uint32_t P12_ARENA_VERSION = 1u;
++static constexpr uint32_t P12_FLAG_HAS_EXTRA_ESC = 1u << 0;
++
++struct alignas(64) P12ArenaHeader {
++  uint32_t magic;        //  0: P12_ARENA_MAGIC ("P12B")
++  uint32_t version;      //  4: P12_ARENA_VERSION (1)
++  uint32_t flags;        //  8: bit 0 = HAS_EXTRA_ESC (CPU-side overflow vector)
++  uint32_t rows;         // 12: matrix rows (N for gate/up, K for down)
++  uint32_t cols;         // 16: matrix cols (K for gate/up, N for down)
++  uint32_t esc_count;    // 20: inline escape entries stored in arena (<= esc_cap)
++  uint32_t esc_cap;      // 24: inline escape capacity
++  uint32_t off_sm;       // 28: byte offset to sm[rows * cols] (64B aligned)
++  uint32_t off_ex;       // 32: byte offset to ex[rows * ((cols + 1) / 2)] (64B aligned)
++  uint32_t off_row_esc;  // 36: byte offset to row_esc_off[rows + 1] (uint32_t, 64B aligned)
++  uint32_t off_esc_idx;  // 40: byte offset to esc_idx[esc_cap] (uint32_t, 64B aligned)
++  uint32_t off_esc_val;  // 44: byte offset to esc_val[esc_cap] (uint16_t, 64B aligned)
++  uint8_t lut[16];       // 48: Top-15 non-zero BF16 exponents (lut[0..14]), lut[15] = 0
++};
++static_assert(sizeof(P12ArenaHeader) == 64, "P12ArenaHeader must be 64 bytes");
++
++struct P12Layout {
++  size_t rows;
++  size_t cols;
++  size_t ex_row_bytes;
++  size_t esc_cap;
++  size_t off_sm;
++  size_t off_ex;
++  size_t off_row_esc;
++  size_t off_esc_idx;
++  size_t off_esc_val;
++  size_t total_bytes;
++};
++
++static inline bool kt_bf16_p12_arena_enabled() {
++  const char* e = std::getenv("KT_BF16_P12_ARENA");
++  return e && e[0] == '1';
++}
++
++static inline size_t p12_align64(size_t x) {
++  return (x + 63ULL) & ~63ULL;
++}
++
++static inline P12Layout p12_calc_layout(size_t n, size_t k) {
++  P12Layout L{};
++  L.rows = n;
++  L.cols = k;
++  const size_t elems = n * k;
++  L.ex_row_bytes = (k + 1) / 2;
++  const size_t ex_bytes = n * L.ex_row_bytes;
++  // 0.39% inline escape capacity (>= 256, capped at elems): ~20x typical real-model rate
++  L.esc_cap = std::min<size_t>(elems, std::max<size_t>(256ULL, elems / 256ULL));
++  L.off_sm = 64;
++  L.off_ex = p12_align64(L.off_sm + elems);
++  L.off_row_esc = p12_align64(L.off_ex + ex_bytes);
++  L.off_esc_idx = p12_align64(L.off_row_esc + (n + 1) * sizeof(uint32_t));
++  L.off_esc_val = p12_align64(L.off_esc_idx + L.esc_cap * sizeof(uint32_t));
++  L.total_bytes = p12_align64(L.off_esc_val + L.esc_cap * sizeof(uint16_t));
++  return L;
++}
++
++static inline float bf16_bits_to_fp32(uint16_t bits) {
++  uint32_t u = (uint32_t)bits << 16;
++  float f;
++  std::memcpy(&f, &u, sizeof(float));
++  return f;
++}
++
++static inline uint16_t p12_decode_elem_bf16(uint8_t sm, uint8_t code, const uint8_t lut[16]) {
++  const uint8_t exp = lut[code & 0x0F];
++  const uint8_t lo = (uint8_t)((sm & 0x7F) | ((exp & 0x01) << 7));
++  const uint8_t hi = (uint8_t)((sm & 0x80) | (exp >> 1));
++  return (uint16_t)lo | ((uint16_t)hi << 8);
++}
++
++static inline uint8_t p12_read_code_row(const uint8_t* ex_row, size_t col, size_t k32) {
++  if (col < k32) {
++    const size_t c32 = col & ~31ULL;
++    const size_t rem = col & 31ULL;
++    if (rem < 16) {
++      return ex_row[(c32 >> 1) + rem] & 0x0F;
++    } else {
++      return ex_row[(c32 >> 1) + (rem - 16)] >> 4;
++    }
++  } else {
++    const uint8_t b = ex_row[col >> 1];
++    return (col & 1ULL) ? (b >> 4) : (b & 0x0F);
++  }
++}
++
++// Pre-convert BF16 activation row [0..k32) into FP32 in the exact 32-elem lane
++// permutation produced by unpacklo/hi_epi8 + unpacklo/hi_epi16:
++//   [0..3, 16..19], [4..7, 20..23], [8..11, 24..27], [12..15, 28..31]
++static inline void p12_prepare_a_perm_fp32(const ggml_bf16_t* a_row, float* a_perm, int k32) {
++  const __m256i v_zero = _mm256_setzero_si256();
++  for (int ki = 0; ki < k32; ki += 32) {
++    const __m256i a_lo16 = _mm256_loadu_si256((const __m256i*)(a_row + ki));
++    const __m256i a_hi16 = _mm256_loadu_si256((const __m256i*)(a_row + ki + 16));
++    const __m256i a_a = _mm256_permute2x128_si256(a_lo16, a_hi16, 0x20);  // [0..7 | 16..23]
++    const __m256i a_b = _mm256_permute2x128_si256(a_lo16, a_hi16, 0x31);  // [8..15 | 24..31]
++    _mm256_storeu_ps(a_perm + ki + 0,  _mm256_castsi256_ps(_mm256_unpacklo_epi16(v_zero, a_a)));
++    _mm256_storeu_ps(a_perm + ki + 8,  _mm256_castsi256_ps(_mm256_unpackhi_epi16(v_zero, a_a)));
++    _mm256_storeu_ps(a_perm + ki + 16, _mm256_castsi256_ps(_mm256_unpacklo_epi16(v_zero, a_b)));
++    _mm256_storeu_ps(a_perm + ki + 24, _mm256_castsi256_ps(_mm256_unpackhi_epi16(v_zero, a_b)));
++  }
++}
++
+ struct GemmKernelAVX2BF16 {
+   using dt = ggml_bf16_t;
+   using output_t = float;
+@@ -69,53 +188,299 @@
+   // ========================================================================
+   struct BufferA {
+     ggml_bf16_t* data = nullptr;
++    float* a_perm = nullptr;
++    bool is_p12 = false;
+     size_t max_m = 0;
+     size_t k = 0;
+ 
+     BufferA() = default;
+-    BufferA(size_t m, size_t k_, void* ptr) : max_m(m), k(k_), data((ggml_bf16_t*)ptr) {}
++    BufferA(size_t m, size_t k_, void* ptr, bool p12 = kt_bf16_p12_arena_enabled()) : is_p12(p12), max_m(m), k(k_) {
++      set_data(ptr);
++    }
+ 
+-    static size_t required_size(size_t m, size_t k) {
++    static size_t required_size(size_t m, size_t k, bool p12 = kt_bf16_p12_arena_enabled()) {
++      if (p12) {
++        return p12_align64(m * k * sizeof(ggml_bf16_t)) + p12_align64(m * k * sizeof(float));
++      }
+       return m * k * sizeof(ggml_bf16_t);
+     }
+ 
+-    void set_data(void* ptr) { data = (ggml_bf16_t*)ptr; }
++    void set_data(void* ptr) {
++      data = (ggml_bf16_t*)ptr;
++      if (is_p12 && ptr != nullptr) {
++        a_perm = reinterpret_cast<float*>((uint8_t*)ptr + p12_align64(max_m * k * sizeof(ggml_bf16_t)));
++      } else {
++        a_perm = nullptr;
++      }
++    }
+ 
+-    // Copy input rows into buffer (trivial memcpy)
++    // Copy input rows into buffer and pre-unpack lane-permuted FP32 once per expert when p12 is enabled
+     void from_mat(int m, const ggml_bf16_t* src, int ith, int nth) {
+-      if (ith == 0 && nth == 1) {
+-        std::memcpy(data, src, (size_t)m * k * sizeof(ggml_bf16_t));
+-      } else {
+-        // Multi-threaded: split by rows
+-        auto [m_start, m_end] = split_range(m, ith, nth);
+-        std::memcpy(data + m_start * k, src + m_start * k,
+-                    (size_t)(m_end - m_start) * k * sizeof(ggml_bf16_t));
++      int m_start = 0, m_end = m;
++      if (!(ith == 0 && nth == 1)) {
++        auto r = split_range(m, ith, nth);
++        m_start = r.first;
++        m_end = r.second;
++      }
++      std::memcpy(data + (size_t)m_start * k, src + (size_t)m_start * k,
++                  (size_t)(m_end - m_start) * k * sizeof(ggml_bf16_t));
++      if (is_p12 && a_perm != nullptr) {
++        const int k32 = (int)(k & ~31ULL);
++        for (int mi = m_start; mi < m_end; ++mi) {
++          p12_prepare_a_perm_fp32(data + (size_t)mi * k, a_perm + (size_t)mi * k, k32);
++        }
+       }
+     }
+   };
+ 
+   // ========================================================================
+-  // BufferB: Weight matrix [N, K] row-major BF16
+-  // from_mat() = memcpy (no transpose/packing needed)
++  // BufferB: Weight matrix [N, K] row-major BF16 or Top-15 LUT p12
+   // ========================================================================
+   struct BufferB {
+     ggml_bf16_t* b = nullptr;
++    uint8_t* raw_buf = nullptr;
++    bool is_p12 = false;
+     size_t n = 0;
+     size_t k = 0;
++    // Overflow escapes (empty for all normal matrices; guarantees 100% bit-exactness
++    // even for adversarial uniform-exponent inputs exceeding inline esc_cap)
++    std::vector<uint32_t> extra_row_esc_off;
++    std::vector<uint32_t> extra_esc_idx;
++    std::vector<uint16_t> extra_esc_val;
+ 
+     BufferB() = default;
+-    BufferB(size_t n_, size_t k_, void* ptr) : n(n_), k(k_), b((ggml_bf16_t*)ptr) {}
++    BufferB(size_t n_, size_t k_, void* ptr, bool p12 = kt_bf16_p12_arena_enabled()) : is_p12(p12), n(n_), k(k_) {
++      if (is_p12) {
++        raw_buf = (uint8_t*)ptr;
++        b = nullptr;
++      } else {
++        b = (ggml_bf16_t*)ptr;
++        raw_buf = nullptr;
++      }
++    }
+ 
+-    static size_t required_size(size_t n, size_t k) {
++    static size_t required_size(size_t n, size_t k, bool p12 = kt_bf16_p12_arena_enabled()) {
++      if (p12) {
++        return p12_calc_layout(n, k).total_bytes;
++      }
+       return n * k * sizeof(ggml_bf16_t);
+     }
+ 
+-    // Copy weight data (multi-threaded by N dimension)
++    // Pack an entire [n, k] matrix from strided BF16 source into bit-exact p12 arena
++    void pack_from_bf16(const ggml_bf16_t* src, size_t src_row_stride_elems) {
++      if (!is_p12) {
++        for (size_t r = 0; r < n; ++r) {
++          std::memcpy(b + r * k, src + r * src_row_stride_elems, k * sizeof(ggml_bf16_t));
++        }
++        return;
++      }
++
++      const P12Layout L = p12_calc_layout(n, k);
++      P12ArenaHeader* hdr = reinterpret_cast<P12ArenaHeader*>(raw_buf);
++      std::memset(hdr, 0, sizeof(P12ArenaHeader));
++
++      // Pass 1: histogram of non-zero BF16 exponents [1..255]
++      uint32_t hist[256] = {0};
++      for (size_t r = 0; r < n; ++r) {
++        const uint16_t* srow = reinterpret_cast<const uint16_t*>(src + r * src_row_stride_elems);
++        size_t c = 0;
++        for (; c + 8 <= k; c += 8) {
++          hist[(srow[c + 0] >> 7) & 0xFF]++;
++          hist[(srow[c + 1] >> 7) & 0xFF]++;
++          hist[(srow[c + 2] >> 7) & 0xFF]++;
++          hist[(srow[c + 3] >> 7) & 0xFF]++;
++          hist[(srow[c + 4] >> 7) & 0xFF]++;
++          hist[(srow[c + 5] >> 7) & 0xFF]++;
++          hist[(srow[c + 6] >> 7) & 0xFF]++;
++          hist[(srow[c + 7] >> 7) & 0xFF]++;
++        }
++        for (; c < k; ++c) {
++          hist[(srow[c] >> 7) & 0xFF]++;
++        }
++      }
++      hist[0] = 0;  // exp=0 reserved for lut[15]=0 (+0.0 canonical, subnormals escaped)
++
++      // Pick Top-15 non-zero exponents by frequency
++      uint8_t lut[16] = {0};
++      uint8_t exp2code[256];
++      std::memset(exp2code, 15, sizeof(exp2code));
++      bool used[256] = {false};
++      for (int slot = 0; slot < 15; ++slot) {
++        uint32_t best_cnt = 0;
++        int best_e = 0;
++        for (int e = 1; e < 256; ++e) {
++          if (!used[e] && hist[e] > best_cnt) {
++            best_cnt = hist[e];
++            best_e = e;
++          }
++        }
++        if (best_cnt == 0) break;
++        used[best_e] = true;
++        lut[slot] = (uint8_t)best_e;
++        exp2code[best_e] = (uint8_t)slot;
++      }
++      lut[15] = 0;
++
++      // Pass 2: encode sm, ex (32-elem SIMD chunk layout), and row-sorted escapes
++      uint8_t* sm_base = raw_buf + L.off_sm;
++      uint8_t* ex_base = raw_buf + L.off_ex;
++      uint32_t* row_esc_off = reinterpret_cast<uint32_t*>(raw_buf + L.off_row_esc);
++      uint32_t* esc_idx = reinterpret_cast<uint32_t*>(raw_buf + L.off_esc_idx);
++      uint16_t* esc_val = reinterpret_cast<uint16_t*>(raw_buf + L.off_esc_val);
++
++      extra_row_esc_off.clear();
++      extra_esc_idx.clear();
++      extra_esc_val.clear();
++
++      uint32_t inline_n = 0;
++      const size_t k32 = k & ~31ULL;
++      uint8_t codes32[32];
++
++      auto push_esc = [&](size_t r, size_t c, uint16_t u) {
++        const uint32_t flat = (uint32_t)(r * k + c);
++        if (inline_n < (uint32_t)L.esc_cap) {
++          esc_idx[inline_n] = flat;
++          esc_val[inline_n] = u;
++          ++inline_n;
++        } else {
++          if (extra_row_esc_off.empty()) {
++            extra_row_esc_off.assign(n + 1, 0u);
++          }
++          extra_esc_idx.push_back(flat);
++          extra_esc_val.push_back(u);
++        }
++      };
++
++      for (size_t r = 0; r < n; ++r) {
++        row_esc_off[r] = inline_n;
++        if (!extra_row_esc_off.empty()) {
++          extra_row_esc_off[r] = (uint32_t)extra_esc_idx.size();
++        }
++        const uint16_t* srow = reinterpret_cast<const uint16_t*>(src + r * src_row_stride_elems);
++        uint8_t* sm_row = sm_base + r * k;
++        uint8_t* ex_row = ex_base + r * L.ex_row_bytes;
++
++        for (size_t c = 0; c < k32; c += 32) {
++          for (size_t j = 0; j < 32; ++j) {
++            const uint16_t u = srow[c + j];
++            const uint8_t code = exp2code[(u >> 7) & 0xFF];
++            if (__builtin_expect(code < 15, 1)) {
++              sm_row[c + j] = (uint8_t)(((u >> 8) & 0x80) | (u & 0x7F));
++              codes32[j] = code;
++            } else {
++              sm_row[c + j] = 0;
++              codes32[j] = 15;
++              if ((u & 0x7FFF) != 0) {
++                push_esc(r, c + j, u);
++              }
++            }
++          }
++          uint8_t* ex_dst = ex_row + (c >> 1);
++          for (int b_i = 0; b_i < 16; ++b_i) {
++            ex_dst[b_i] = (uint8_t)(codes32[b_i] | (codes32[b_i + 16] << 4));
++          }
++        }
++
++        // Tail when k % 32 != 0 (pair-packed)
++        if (k32 < k) {
++          for (size_t c = k32; c < k; c += 2) {
++            uint8_t c0 = 15, c1 = 15;
++            {
++              const uint16_t u = srow[c];
++              const uint8_t code = exp2code[(u >> 7) & 0xFF];
++              if (code < 15) {
++                sm_row[c] = (uint8_t)(((u >> 8) & 0x80) | (u & 0x7F));
++                c0 = code;
++              } else {
++                sm_row[c] = 0;
++                if ((u & 0x7FFF) != 0) push_esc(r, c, u);
++              }
++            }
++            if (c + 1 < k) {
++              const uint16_t u = srow[c + 1];
++              const uint8_t code = exp2code[(u >> 7) & 0xFF];
++              if (code < 15) {
++                sm_row[c + 1] = (uint8_t)(((u >> 8) & 0x80) | (u & 0x7F));
++                c1 = code;
++              } else {
++                sm_row[c + 1] = 0;
++                if ((u & 0x7FFF) != 0) push_esc(r, c + 1, u);
++              }
++            }
++            ex_row[c >> 1] = (uint8_t)(c0 | (c1 << 4));
++          }
++        }
++      }
++      row_esc_off[n] = inline_n;
++      if (!extra_row_esc_off.empty()) {
++        extra_row_esc_off[n] = (uint32_t)extra_esc_idx.size();
++      }
++
++      hdr->magic = P12_ARENA_MAGIC;
++      hdr->version = P12_ARENA_VERSION;
++      hdr->flags = extra_esc_idx.empty() ? 0u : P12_FLAG_HAS_EXTRA_ESC;
++      hdr->rows = (uint32_t)n;
++      hdr->cols = (uint32_t)k;
++      hdr->esc_count = inline_n;
++      hdr->esc_cap = (uint32_t)L.esc_cap;
++      hdr->off_sm = (uint32_t)L.off_sm;
++      hdr->off_ex = (uint32_t)L.off_ex;
++      hdr->off_row_esc = (uint32_t)L.off_row_esc;
++      hdr->off_esc_idx = (uint32_t)L.off_esc_idx;
++      hdr->off_esc_val = (uint32_t)L.off_esc_val;
++      std::memcpy(hdr->lut, lut, 16);
++    }
++
++    // Copy / pack weight data (multi-threaded by N dimension for raw BF16;
++    // for p12, caller dispatches per-matrix tasks with ith==0, nth==1)
+     void from_mat(const ggml_bf16_t* src, int ith, int nth) {
++      if (is_p12) {
++        if (ith == 0) {
++          pack_from_bf16(src, k);
++        }
++        return;
++      }
+       auto [n_start, n_end] = split_range((int)n, ith, nth);
+       std::memcpy(b + n_start * k, src + n_start * k,
+                   (size_t)(n_end - n_start) * k * sizeof(ggml_bf16_t));
+     }
++
++    // Reconstruct a contiguous row slice [row, col_start .. col_start + col_len) into BF16
++    void unpack_row_slice(ggml_bf16_t* dst, size_t row, size_t col_start, size_t col_len) const {
++      if (!is_p12) {
++        std::memcpy(dst, b + row * k + col_start, col_len * sizeof(ggml_bf16_t));
++        return;
++      }
++      const P12ArenaHeader* hdr = reinterpret_cast<const P12ArenaHeader*>(raw_buf);
++      const uint8_t* sm_row = raw_buf + hdr->off_sm + row * k;
++      const uint8_t* ex_row = raw_buf + hdr->off_ex + row * ((k + 1) / 2);
++      const size_t k32 = k & ~31ULL;
++      uint16_t* d16 = reinterpret_cast<uint16_t*>(dst);
++      for (size_t j = 0; j < col_len; ++j) {
++        const size_t col = col_start + j;
++        const uint8_t code = p12_read_code_row(ex_row, col, k32);
++        d16[j] = p12_decode_elem_bf16(sm_row[col], code, hdr->lut);
++      }
++      // Patch inline escapes in this row
++      const uint32_t* row_esc_off = reinterpret_cast<const uint32_t*>(raw_buf + hdr->off_row_esc);
++      const uint32_t* esc_idx = reinterpret_cast<const uint32_t*>(raw_buf + hdr->off_esc_idx);
++      const uint16_t* esc_val = reinterpret_cast<const uint16_t*>(raw_buf + hdr->off_esc_val);
++      const uint32_t row_base = (uint32_t)(row * k);
++      for (uint32_t ei = row_esc_off[row]; ei < row_esc_off[row + 1]; ++ei) {
++        const size_t col = (size_t)(esc_idx[ei] - row_base);
++        if (col >= col_start && col < col_start + col_len) {
++          d16[col - col_start] = esc_val[ei];
++        }
++      }
++      if (__builtin_expect(!extra_row_esc_off.empty(), 0)) {
++        for (uint32_t ei = extra_row_esc_off[row]; ei < extra_row_esc_off[row + 1]; ++ei) {
++          const size_t col = (size_t)(extra_esc_idx[ei] - row_base);
++          if (col >= col_start && col < col_start + col_len) {
++            d16[col - col_start] = extra_esc_val[ei];
++          }
++        }
++      }
++    }
+   };
+ 
+   // ========================================================================
+@@ -161,6 +526,256 @@
+ // C[m,n] = sum_k A[m,k] * B[n,k]
+ // ============================================================================
+ 
++
++static inline void gemm_bf16_p12(
++    int m, int n, int k,
++    GemmKernelAVX2BF16::BufferA& a,
++    GemmKernelAVX2BF16::BufferB& b,
++    GemmKernelAVX2BF16::BufferC& c,
++    int ith, int nth) {
++  if (m <= 0) return;
++
++  auto [n_start, n_end] = split_range(n, ith, nth);
++  if (n_start >= n_end) return;
++
++  const P12ArenaHeader* hdr = reinterpret_cast<const P12ArenaHeader*>(b.raw_buf);
++  const uint8_t* sm_base = b.raw_buf + hdr->off_sm;
++  const uint8_t* ex_base = b.raw_buf + hdr->off_ex;
++  const uint32_t* row_esc_off = reinterpret_cast<const uint32_t*>(b.raw_buf + hdr->off_row_esc);
++  const uint32_t* esc_idx = reinterpret_cast<const uint32_t*>(b.raw_buf + hdr->off_esc_idx);
++  const uint16_t* esc_val = reinterpret_cast<const uint16_t*>(b.raw_buf + hdr->off_esc_val);
++  const size_t ex_row_bytes = (size_t)(k + 1) / 2;
++  const int k32 = k & ~31;
++  const bool has_extra = !b.extra_row_esc_off.empty();
++
++  // Pre-split 16-byte exponent LUT into low-bit (bit0 -> bit7) and high-7-bit (exp >> 1)
++  // LUTs once per task so the inner loop saves 4 shift/mask instructions per 32 weights.
++  const __m256i v_lut = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)hdr->lut));
++  const __m256i v_0f = _mm256_set1_epi8(0x0F);
++  const __m256i v_80 = _mm256_set1_epi8((char)0x80);
++  const __m256i v_lut_lo = _mm256_and_si256(_mm256_slli_epi16(v_lut, 7), v_80);
++  const __m256i v_lut_hi = _mm256_andnot_si256(v_80, _mm256_srli_epi16(v_lut, 1));
++  const __m256i v_zero = _mm256_setzero_si256();
++
++  // Fast decode path: m == 1 (uses pre-unpacked a.a_perm directly, zero per-task prep)
++  if (m == 1) {
++    const ggml_bf16_t* a_row = a.data;
++    const float* a_perm = a.a_perm;
++    alignas(32) float a_fallback[8192];
++    std::vector<float> a_heap;
++    if (__builtin_expect(a_perm == nullptr, 0)) {
++      if (k32 <= 8192) {
++        p12_prepare_a_perm_fp32(a_row, a_fallback, k32);
++        a_perm = a_fallback;
++      } else {
++        a_heap.resize((size_t)k32);
++        p12_prepare_a_perm_fp32(a_row, a_heap.data(), k32);
++        a_perm = a_heap.data();
++      }
++    }
++
++    for (int ni = n_start; ni < n_end; ++ni) {
++      const uint8_t* sm_row = sm_base + (size_t)ni * (size_t)k;
++      const uint8_t* ex_row = ex_base + (size_t)ni * ex_row_bytes;
++
++      __m256 c0 = _mm256_setzero_ps();
++      __m256 c1 = _mm256_setzero_ps();
++      __m256 c2 = _mm256_setzero_ps();
++      __m256 c3 = _mm256_setzero_ps();
++
++      for (int ki = 0; ki < k32; ki += 32) {
++        const __m256i sm32 = _mm256_loadu_si256((const __m256i*)(sm_row + ki));
++        const __m128i ex16 = _mm_loadu_si128((const __m128i*)(ex_row + (ki >> 1)));
++        const __m256i nib32 = _mm256_and_si256(_mm256_set_m128i(_mm_srli_epi16(ex16, 4), ex16), v_0f);
++
++        const __m256i lo_b = _mm256_or_si256(_mm256_andnot_si256(v_80, sm32), _mm256_shuffle_epi8(v_lut_lo, nib32));
++        const __m256i hi_b = _mm256_or_si256(_mm256_and_si256(sm32, v_80),    _mm256_shuffle_epi8(v_lut_hi, nib32));
++
++        const __m256i bf_a = _mm256_unpacklo_epi8(lo_b, hi_b);
++        const __m256i bf_b = _mm256_unpackhi_epi8(lo_b, hi_b);
++
++        const float* ap = a_perm + ki;
++        c0 = _mm256_fmadd_ps(_mm256_loadu_ps(ap + 0),  _mm256_castsi256_ps(_mm256_unpacklo_epi16(v_zero, bf_a)), c0);
++        c1 = _mm256_fmadd_ps(_mm256_loadu_ps(ap + 8),  _mm256_castsi256_ps(_mm256_unpackhi_epi16(v_zero, bf_a)), c1);
++        c2 = _mm256_fmadd_ps(_mm256_loadu_ps(ap + 16), _mm256_castsi256_ps(_mm256_unpacklo_epi16(v_zero, bf_b)), c2);
++        c3 = _mm256_fmadd_ps(_mm256_loadu_ps(ap + 24), _mm256_castsi256_ps(_mm256_unpackhi_epi16(v_zero, bf_b)), c3);
++      }
++
++      float sum = hsum_avx2(_mm256_add_ps(_mm256_add_ps(c0, c2), _mm256_add_ps(c1, c3)));
++
++      for (int ki = k32; ki < k; ++ki) {
++        const uint8_t code = p12_read_code_row(ex_row, (size_t)ki, (size_t)k32);
++        const uint16_t wbits = p12_decode_elem_bf16(sm_row[ki], code, hdr->lut);
++        sum += GGML_BF16_TO_FP32(a_row[ki]) * bf16_bits_to_fp32(wbits);
++      }
++
++      const uint32_t e0 = row_esc_off[ni];
++      const uint32_t e1 = row_esc_off[ni + 1];
++      if (__builtin_expect(e0 != e1, 0)) {
++        const uint32_t row_base = (uint32_t)((size_t)ni * (size_t)k);
++        for (uint32_t ei = e0; ei < e1; ++ei) {
++          const uint32_t col = esc_idx[ei] - row_base;
++          sum += GGML_BF16_TO_FP32(a_row[col]) * bf16_bits_to_fp32(esc_val[ei]);
++        }
++      }
++      if (__builtin_expect(has_extra, 0)) {
++        const uint32_t row_base = (uint32_t)((size_t)ni * (size_t)k);
++        for (uint32_t ei = b.extra_row_esc_off[ni]; ei < b.extra_row_esc_off[ni + 1]; ++ei) {
++          const uint32_t col = b.extra_esc_idx[ei] - row_base;
++          sum += GGML_BF16_TO_FP32(a_row[col]) * bf16_bits_to_fp32(b.extra_esc_val[ei]);
++        }
++      }
++
++      c.data[ni] = sum;
++    }
++    return;
++  }
++
++  // Batched path (m > 1): reuse each decoded weight row across 2 activation rows
++  std::vector<float> a_heap0, a_heap1;
++  for (int m0 = 0; m0 < m; m0 += 2) {
++    const int mb = std::min(2, m - m0);
++    const ggml_bf16_t* a_row0 = a.data + (size_t)m0 * a.k;
++    const ggml_bf16_t* a_row1 = (mb == 2) ? (a.data + (size_t)(m0 + 1) * a.k) : nullptr;
++    const float* a_perm0 = a.a_perm ? (a.a_perm + (size_t)m0 * a.k) : nullptr;
++    const float* a_perm1 = (mb == 2 && a.a_perm) ? (a.a_perm + (size_t)(m0 + 1) * a.k) : nullptr;
++    if (__builtin_expect(a_perm0 == nullptr, 0)) {
++      a_heap0.resize((size_t)k32);
++      p12_prepare_a_perm_fp32(a_row0, a_heap0.data(), k32);
++      a_perm0 = a_heap0.data();
++      if (mb == 2) {
++        a_heap1.resize((size_t)k32);
++        p12_prepare_a_perm_fp32(a_row1, a_heap1.data(), k32);
++        a_perm1 = a_heap1.data();
++      }
++    }
++
++    for (int ni = n_start; ni < n_end; ++ni) {
++      const uint8_t* sm_row = sm_base + (size_t)ni * (size_t)k;
++      const uint8_t* ex_row = ex_base + (size_t)ni * ex_row_bytes;
++
++      if (mb == 2) {
++        __m256 s0a = _mm256_setzero_ps();
++        __m256 s0b = _mm256_setzero_ps();
++        __m256 s1a = _mm256_setzero_ps();
++        __m256 s1b = _mm256_setzero_ps();
++
++        for (int ki = 0; ki < k32; ki += 32) {
++          const __m256i sm32 = _mm256_loadu_si256((const __m256i*)(sm_row + ki));
++          const __m128i ex16 = _mm_loadu_si128((const __m128i*)(ex_row + (ki >> 1)));
++          const __m256i nib32 = _mm256_and_si256(_mm256_set_m128i(_mm_srli_epi16(ex16, 4), ex16), v_0f);
++
++          const __m256i lo_b = _mm256_or_si256(_mm256_andnot_si256(v_80, sm32), _mm256_shuffle_epi8(v_lut_lo, nib32));
++          const __m256i hi_b = _mm256_or_si256(_mm256_and_si256(sm32, v_80),    _mm256_shuffle_epi8(v_lut_hi, nib32));
++
++          const __m256i bf_a = _mm256_unpacklo_epi8(lo_b, hi_b);
++          const __m256i bf_b = _mm256_unpackhi_epi8(lo_b, hi_b);
++
++          const __m256 w0 = _mm256_castsi256_ps(_mm256_unpacklo_epi16(v_zero, bf_a));
++          const __m256 w1 = _mm256_castsi256_ps(_mm256_unpackhi_epi16(v_zero, bf_a));
++          const __m256 w2 = _mm256_castsi256_ps(_mm256_unpacklo_epi16(v_zero, bf_b));
++          const __m256 w3 = _mm256_castsi256_ps(_mm256_unpackhi_epi16(v_zero, bf_b));
++
++          const float* ap0 = a_perm0 + ki;
++          const float* ap1 = a_perm1 + ki;
++          s0a = _mm256_fmadd_ps(_mm256_loadu_ps(ap0 + 0),  w0, s0a);
++          s1a = _mm256_fmadd_ps(_mm256_loadu_ps(ap1 + 0),  w0, s1a);
++          s0b = _mm256_fmadd_ps(_mm256_loadu_ps(ap0 + 8),  w1, s0b);
++          s1b = _mm256_fmadd_ps(_mm256_loadu_ps(ap1 + 8),  w1, s1b);
++          s0a = _mm256_fmadd_ps(_mm256_loadu_ps(ap0 + 16), w2, s0a);
++          s1a = _mm256_fmadd_ps(_mm256_loadu_ps(ap1 + 16), w2, s1a);
++          s0b = _mm256_fmadd_ps(_mm256_loadu_ps(ap0 + 24), w3, s0b);
++          s1b = _mm256_fmadd_ps(_mm256_loadu_ps(ap1 + 24), w3, s1b);
++        }
++
++        float sum0 = hsum_avx2(_mm256_add_ps(s0a, s0b));
++        float sum1 = hsum_avx2(_mm256_add_ps(s1a, s1b));
++
++        for (int ki = k32; ki < k; ++ki) {
++          const uint8_t code = p12_read_code_row(ex_row, (size_t)ki, (size_t)k32);
++          const float w = bf16_bits_to_fp32(p12_decode_elem_bf16(sm_row[ki], code, hdr->lut));
++          sum0 += GGML_BF16_TO_FP32(a_row0[ki]) * w;
++          sum1 += GGML_BF16_TO_FP32(a_row1[ki]) * w;
++        }
++
++        const uint32_t e0 = row_esc_off[ni];
++        const uint32_t e1 = row_esc_off[ni + 1];
++        if (__builtin_expect(e0 != e1, 0)) {
++          const uint32_t row_base = (uint32_t)((size_t)ni * (size_t)k);
++          for (uint32_t ei = e0; ei < e1; ++ei) {
++            const uint32_t col = esc_idx[ei] - row_base;
++            const float w = bf16_bits_to_fp32(esc_val[ei]);
++            sum0 += GGML_BF16_TO_FP32(a_row0[col]) * w;
++            sum1 += GGML_BF16_TO_FP32(a_row1[col]) * w;
++          }
++        }
++        if (__builtin_expect(has_extra, 0)) {
++          const uint32_t row_base = (uint32_t)((size_t)ni * (size_t)k);
++          for (uint32_t ei = b.extra_row_esc_off[ni]; ei < b.extra_row_esc_off[ni + 1]; ++ei) {
++            const uint32_t col = b.extra_esc_idx[ei] - row_base;
++            const float w = bf16_bits_to_fp32(b.extra_esc_val[ei]);
++            sum0 += GGML_BF16_TO_FP32(a_row0[col]) * w;
++            sum1 += GGML_BF16_TO_FP32(a_row1[col]) * w;
++          }
++        }
++
++        c.data[(size_t)m0 * n + ni] = sum0;
++        c.data[(size_t)(m0 + 1) * n + ni] = sum1;
++      } else {
++        __m256 c0 = _mm256_setzero_ps();
++        __m256 c1 = _mm256_setzero_ps();
++        __m256 c2 = _mm256_setzero_ps();
++        __m256 c3 = _mm256_setzero_ps();
++
++        for (int ki = 0; ki < k32; ki += 32) {
++          const __m256i sm32 = _mm256_loadu_si256((const __m256i*)(sm_row + ki));
++          const __m128i ex16 = _mm_loadu_si128((const __m128i*)(ex_row + (ki >> 1)));
++          const __m256i nib32 = _mm256_and_si256(_mm256_set_m128i(_mm_srli_epi16(ex16, 4), ex16), v_0f);
++
++          const __m256i lo_b = _mm256_or_si256(_mm256_andnot_si256(v_80, sm32), _mm256_shuffle_epi8(v_lut_lo, nib32));
++          const __m256i hi_b = _mm256_or_si256(_mm256_and_si256(sm32, v_80),    _mm256_shuffle_epi8(v_lut_hi, nib32));
++
++          const __m256i bf_a = _mm256_unpacklo_epi8(lo_b, hi_b);
++          const __m256i bf_b = _mm256_unpackhi_epi8(lo_b, hi_b);
++
++          const float* ap = a_perm0 + ki;
++          c0 = _mm256_fmadd_ps(_mm256_loadu_ps(ap + 0),  _mm256_castsi256_ps(_mm256_unpacklo_epi16(v_zero, bf_a)), c0);
++          c1 = _mm256_fmadd_ps(_mm256_loadu_ps(ap + 8),  _mm256_castsi256_ps(_mm256_unpackhi_epi16(v_zero, bf_a)), c1);
++          c2 = _mm256_fmadd_ps(_mm256_loadu_ps(ap + 16), _mm256_castsi256_ps(_mm256_unpacklo_epi16(v_zero, bf_b)), c2);
++          c3 = _mm256_fmadd_ps(_mm256_loadu_ps(ap + 24), _mm256_castsi256_ps(_mm256_unpackhi_epi16(v_zero, bf_b)), c3);
++        }
++
++        float sum = hsum_avx2(_mm256_add_ps(_mm256_add_ps(c0, c2), _mm256_add_ps(c1, c3)));
++
++        for (int ki = k32; ki < k; ++ki) {
++          const uint8_t code = p12_read_code_row(ex_row, (size_t)ki, (size_t)k32);
++          const uint16_t wbits = p12_decode_elem_bf16(sm_row[ki], code, hdr->lut);
++          sum += GGML_BF16_TO_FP32(a_row0[ki]) * bf16_bits_to_fp32(wbits);
++        }
++
++        const uint32_t e0 = row_esc_off[ni];
++        const uint32_t e1 = row_esc_off[ni + 1];
++        if (__builtin_expect(e0 != e1, 0)) {
++          const uint32_t row_base = (uint32_t)((size_t)ni * (size_t)k);
++          for (uint32_t ei = e0; ei < e1; ++ei) {
++            const uint32_t col = esc_idx[ei] - row_base;
++            sum += GGML_BF16_TO_FP32(a_row0[col]) * bf16_bits_to_fp32(esc_val[ei]);
++          }
++        }
++        if (__builtin_expect(has_extra, 0)) {
++          const uint32_t row_base = (uint32_t)((size_t)ni * (size_t)k);
++          for (uint32_t ei = b.extra_row_esc_off[ni]; ei < b.extra_row_esc_off[ni + 1]; ++ei) {
++            const uint32_t col = b.extra_esc_idx[ei] - row_base;
++            sum += GGML_BF16_TO_FP32(a_row0[col]) * bf16_bits_to_fp32(b.extra_esc_val[ei]);
++          }
++        }
++
++        c.data[(size_t)m0 * n + ni] = sum;
++      }
++    }
++  }
++}
++
+ // General GEMM (works for both vec_mul m=1 and mat_mul m>1)
+ static inline void gemm_bf16(
+     int m, int n, int k,
+@@ -168,6 +783,10 @@
+     GemmKernelAVX2BF16::BufferB& b,
+     GemmKernelAVX2BF16::BufferC& c,
+     int ith, int nth) {
++  if (b.is_p12) {
++    gemm_bf16_p12(m, n, k, a, b, c, ith, nth);
++    return;
++  }
+ 
+   auto [n_start, n_end] = split_range(n, ith, nth);
+ 
+diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf16-moe.hpp
+--- a/kt-kernel/operators/avx2/bf16-moe.hpp
++++ b/kt-kernel/operators/avx2/bf16-moe.hpp
+@@ -2,13 +2,13 @@
+  * @Description  : AVX2 BF16 MoE operator (ported from amx/bf16-moe.hpp)
+  * @Author       : Claude
+  * @Date         : 2026-03-18
+- * @Version      : 1.0.0
++ * @Version      : 1.1.0
+  * @Copyright (c) 2024 by KVCache.AI, All Rights Reserved.
+  *
+  * Simplified from AMX version:
+- * - BufferB::from_mat is memcpy (no AMX transpose)
++ * - BufferB::from_mat is memcpy (raw BF16) or bit-exact Top-15 LUT p12 pack (KT_BF16_P12_ARENA=1)
+  * - No unpack_nk_block_bf16 (no AMX packed format to undo)
+- * - write_weights_to_buffer uses direct memcpy with full TP routing logic
++ * - write_weights_to_buffer uses unpack_row_slice (memcpy in raw mode, exact decode in p12 mode)
+  **/
+ #ifndef CPUINFER_OPERATOR_AVX2_BF16_MOE_H
+ #define CPUINFER_OPERATOR_AVX2_BF16_MOE_H
+@@ -16,8 +16,13 @@
+ #include "avx2_bf16_gemm.hpp"
+ #include "moe_base.hpp"
+ 
++struct AVX2BF16P12ModeHolder {
++  const bool use_p12;
++  AVX2BF16P12ModeHolder() : use_p12(avx2::kt_bf16_p12_arena_enabled()) {}
++};
++
+ template <class T = avx2::GemmKernelAVX2BF16>
+-class AVX2_BF16_MOE_TP : public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
++class AVX2_BF16_MOE_TP : private AVX2BF16P12ModeHolder, public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
+   using Base = AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>>;
+   using Base::config_;
+   using Base::down_ba_;
+@@ -40,21 +45,25 @@
+   AVX2_BF16_MOE_TP(GeneralMOEConfig config, int tp_part_idx_ = 0) : Base(config, tp_part_idx_) {}
+ 
+   void derived_init() {
+-    printf("Created AVX2_BF16_MOE_TP %d at numa %d\n", tp_part_idx, numa_node_of_cpu(sched_getcpu()));
++    const bool p12 = !gate_bb_.empty() && gate_bb_[0]->is_p12;
++    printf("Created AVX2_BF16_MOE_TP %d at numa %d%s\n", tp_part_idx, numa_node_of_cpu(sched_getcpu()),
++           p12 ? " [p12-lut15]" : "");
+   }
+ 
+   ~AVX2_BF16_MOE_TP() = default;
+ 
++  bool is_p12_arena() const { return use_p12; }
++
+   // CRTP buffer creation
+-  size_t buffer_a_required_size_impl(size_t m, size_t k) const { return T::BufferA::required_size(m, k); }
+-  size_t buffer_b_required_size_impl(size_t n, size_t k) const { return T::BufferB::required_size(n, k); }
++  size_t buffer_a_required_size_impl(size_t m, size_t k) const { return T::BufferA::required_size(m, k, use_p12); }
++  size_t buffer_b_required_size_impl(size_t n, size_t k) const { return T::BufferB::required_size(n, k, use_p12); }
+   size_t buffer_c_required_size_impl(size_t m, size_t n) const { return T::BufferC::required_size(m, n); }
+ 
+   std::shared_ptr<typename T::BufferA> make_buffer_a_impl(size_t m, size_t k, void* data) const {
+-    return std::make_shared<typename T::BufferA>(m, k, data);
++    return std::make_shared<typename T::BufferA>(m, k, data, use_p12);
+   }
+   std::shared_ptr<typename T::BufferB> make_buffer_b_impl(size_t n, size_t k, void* data) const {
+-    return std::make_shared<typename T::BufferB>(n, k, data);
++    return std::make_shared<typename T::BufferB>(n, k, data, use_p12);
+   }
+   std::shared_ptr<typename T::BufferC> make_buffer_c_impl(size_t m, size_t n, void* data) const {
+     return std::make_shared<typename T::BufferC>(m, n, data);
+@@ -77,8 +86,53 @@
+   }
+ 
+   /**
++   * Direct zero-staging parallel pack from full TP source into p12 arenas.
++   * Avoids allocating temporary per-TP BF16 copies during load_weights().
++   */
++  void load_weights_p12_direct(const GeneralMOEConfig& full_config, int part_idx) {
++    const uint64_t* physical_to_logical_map = (const uint64_t*)full_config.physical_to_logical_map;
++    config_.physical_to_logical_map = full_config.physical_to_logical_map;
++    auto pool = config_.pool->get_subpool(tp_part_idx);
++
++    const bool use_per_expert_ptrs = !full_config.gate_projs.empty();
++    const size_t full_weight_elems = (size_t)full_config.intermediate_size * (size_t)full_config.hidden_size;
++    const size_t tp_weight_elems = (size_t)config_.intermediate_size * (size_t)config_.hidden_size;
++    const size_t gate_up_src_offset = (size_t)part_idx * tp_weight_elems;
++    const size_t down_src_col_offset = (size_t)part_idx * (size_t)config_.intermediate_size;
++    const size_t full_inter = (size_t)full_config.intermediate_size;
++    const size_t hidden = (size_t)config_.hidden_size;
++
++    const int total_tasks = config_.expert_num * 3;
++    pool->do_work_stealing_job(
++        total_tasks, nullptr,
++        [&, this](int task_id) {
++          const int expert_idx = task_id / 3;
++          const int proj = task_id % 3;
++          const size_t logical_id = expert_map(physical_to_logical_map, (uint64_t)expert_idx);
++
++          if (proj == 0) {
++            const ggml_bf16_t* src = use_per_expert_ptrs
++                ? ((const ggml_bf16_t*)full_config.gate_projs[0][logical_id] + gate_up_src_offset)
++                : ((const ggml_bf16_t*)full_config.gate_proj + logical_id * full_weight_elems + gate_up_src_offset);
++            gate_bb_[expert_idx]->pack_from_bf16(src, hidden);
++          } else if (proj == 1) {
++            const ggml_bf16_t* src = use_per_expert_ptrs
++                ? ((const ggml_bf16_t*)full_config.up_projs[0][logical_id] + gate_up_src_offset)
++                : ((const ggml_bf16_t*)full_config.up_proj + logical_id * full_weight_elems + gate_up_src_offset);
++            up_bb_[expert_idx]->pack_from_bf16(src, hidden);
++          } else {
++            const ggml_bf16_t* src = use_per_expert_ptrs
++                ? ((const ggml_bf16_t*)full_config.down_projs[0][logical_id] + down_src_col_offset)
++                : ((const ggml_bf16_t*)full_config.down_proj + logical_id * full_weight_elems + down_src_col_offset);
++            down_bb_[expert_idx]->pack_from_bf16(src, full_inter);
++          }
++        },
++        nullptr);
++  }
++
++  /**
+    * Load BF16 weights from contiguous memory layout.
+-   * BufferB::from_mat is a trivial memcpy for AVX2 (no AMX transpose).
++   * BufferB::from_mat is a trivial memcpy for raw BF16, or per-matrix p12 pack when KT_BF16_P12_ARENA=1.
+    */
+   void load_weights() {
+     const uint64_t* physical_to_logical_map = (const uint64_t*)config_.physical_to_logical_map;
+@@ -88,6 +142,30 @@
+       throw std::runtime_error("BF16 MOE requires native BF16 weight.");
+     }
+ 
++    if (is_p12_arena()) {
++      const size_t mat_elems = (size_t)config_.intermediate_size * (size_t)config_.hidden_size;
++      const int total_tasks = config_.expert_num * 3;
++      pool->do_work_stealing_job(
++          total_tasks, nullptr,
++          [this, mat_elems, physical_to_logical_map](int task_id) {
++            const int expert_idx = task_id / 3;
++            const int proj = task_id % 3;
++            const uint64_t logical_id = expert_map(physical_to_logical_map, (uint64_t)expert_idx);
++            if (proj == 0) {
++              gate_bb_[expert_idx]->pack_from_bf16((const ggml_bf16_t*)config_.gate_proj + logical_id * mat_elems,
++                                                   (size_t)config_.hidden_size);
++            } else if (proj == 1) {
++              up_bb_[expert_idx]->pack_from_bf16((const ggml_bf16_t*)config_.up_proj + logical_id * mat_elems,
++                                                 (size_t)config_.hidden_size);
++            } else {
++              down_bb_[expert_idx]->pack_from_bf16((const ggml_bf16_t*)config_.down_proj + logical_id * mat_elems,
++                                                   (size_t)config_.intermediate_size);
++            }
++          },
++          nullptr);
++      return;
++    }
++
+     // Load gate + up weights
+     int nth = T::recommended_nth(config_.intermediate_size);
+     pool->do_work_stealing_job(
+@@ -125,8 +203,7 @@
+ 
+   /**
+    * Write weights to GPU buffer for dynamic expert offload.
+-   * Preserves full TP routing logic from AMX version but uses direct memcpy
+-   * instead of unpack_nk_block_bf16 (since BufferB is row-major, not AMX-packed).
++   * Uses BufferB::unpack_row_slice (memcpy in raw BF16 mode, exact decode in p12 mode).
+    */
+   void write_weights_to_buffer(int gpu_tp_count, [[maybe_unused]] int cpu_tp_count, int expert_id,
+                                const GeneralMOEConfig& full_config, const std::vector<uintptr_t>& w13_weight_ptrs,
+@@ -158,7 +235,7 @@
+         total_tasks, nullptr,
+         [=, &w13_weight_ptrs, &w2_weight_ptrs, this](int task_id) {
+           if (task_id < NUM_W13_TASKS * 2) {
+-            // W13 weight task: copy rows from BufferB to GPU buffer
++            // W13 weight task: copy/decode rows from BufferB to GPU buffer
+             const bool is_up = task_id >= NUM_W13_TASKS;
+             const int chunk_idx = task_id % NUM_W13_TASKS;
+             const auto& bb = is_up ? up_bb_[expert_id] : gate_bb_[expert_id];
+@@ -176,13 +253,11 @@
+               ggml_bf16_t* dst = (ggml_bf16_t*)w13_weight_ptrs[target_gpu];
+               const size_t expert_weight_off = is_up ? gpu_w13_weight_per_mat : 0;
+ 
+-              // BufferB is row-major [N, K], direct copy
+-              std::memcpy(dst + expert_weight_off + (size_t)n_in_gpu * gpu_k_w13,
+-                          bb->b + (size_t)row * cpu_k_w13,
+-                          cpu_k_w13 * sizeof(ggml_bf16_t));
++              bb->unpack_row_slice(dst + expert_weight_off + (size_t)n_in_gpu * gpu_k_w13,
++                                   (size_t)row, 0, (size_t)cpu_k_w13);
+             }
+           } else {
+-            // W2 weight task: copy rows, split K across GPU TPs
++            // W2 weight task: copy/decode rows, split K across GPU TPs
+             const int chunk_idx = task_id - NUM_W13_TASKS * 2;
+             const auto& bb = down_bb_[expert_id];
+ 
+@@ -192,22 +267,18 @@
+             if (row_start >= cpu_n_w2) return;
+ 
+             for (int row = row_start; row < row_end; row++) {
+-              // For W2, K dimension is split across GPU TPs
+-              // Iterate over all gpu_k_w2-sized slices within this CPU TP's K range
+               for (int k_start = 0; k_start < cpu_k_w2; k_start += gpu_k_w2) {
+                 const int k_slice_end = std::min(k_start + gpu_k_w2, cpu_k_w2);
+                 const int k_slice_len = k_slice_end - k_start;
+ 
+-                // Map to correct GPU TP
+                 const int global_k = global_k_offset_w2 + k_start;
+                 const int target_gpu = global_k / gpu_k_w2;
+                 const int k_in_gpu = global_k % gpu_k_w2;
+ 
+                 ggml_bf16_t* dst = (ggml_bf16_t*)w2_weight_ptrs[target_gpu];
+ 
+-                std::memcpy(dst + (size_t)row * gpu_k_w2 + k_in_gpu,
+-                            bb->b + (size_t)row * cpu_k_w2 + k_start,
+-                            k_slice_len * sizeof(ggml_bf16_t));
++                bb->unpack_row_slice(dst + (size_t)row * gpu_k_w2 + k_in_gpu,
++                                     (size_t)row, (size_t)k_start, (size_t)k_slice_len);
+               }
+             }
+           }
+@@ -238,7 +309,6 @@
+   void load_weights() override {
+     auto& config = this->config;
+     auto& tps = this->tps;
+-    auto& tp_count = this->tp_count;
+     auto pool = config.pool;
+     const uint64_t* physical_to_logical_map = (const uint64_t*)config.physical_to_logical_map;
+ 
+@@ -246,6 +316,16 @@
+       throw std::runtime_error("no weight source");
+     }
+ 
++    // Direct zero-staging parallel load into BufferB for both raw BF16 and p12
++    // (eliminates temporary per-TP new ggml_bf16_t[] copies and double memcpy).
++    if (!tps.empty()) {
++      pool->dispense_backend()->do_numa_job([&, this](int i) {
++        static_cast<AVX2_BF16_MOE_TP<K>*>(tps[i].get())->load_weights_p12_direct(config, i);
++      });
++      this->weights_loaded = true;
++      return;
++    }
++
+     const bool use_per_expert_ptrs = !config.gate_projs.empty();
+     const size_t full_weight_elems = (size_t)config.intermediate_size * config.hidden_size;
+ 
+diff --git a/kt-kernel/operators/avx2/fp8-moe.hpp b/kt-kernel/operators/avx2/fp8-moe.hpp
+--- a/kt-kernel/operators/avx2/fp8-moe.hpp
++++ b/kt-kernel/operators/avx2/fp8-moe.hpp
+@@ -285,6 +285,77 @@
+   }
+ 
+   // Load FP8 weights + scales from contiguous memory
++  void load_weights_direct(const GeneralMOEConfig& full_config, int part_idx) {
++    const uint64_t* physical_to_logical_map = (const uint64_t*)full_config.physical_to_logical_map;
++    config_.physical_to_logical_map = full_config.physical_to_logical_map;
++    auto pool = config_.pool->get_subpool(tp_part_idx);
++
++    const bool use_per_expert_ptrs = !full_config.gate_projs.empty();
++    const int group_size = full_config.quant_config.group_size;
++    const size_t full_weight_elems = (size_t)full_config.intermediate_size * full_config.hidden_size;
++    const size_t full_scale_elems =
++        (size_t)avx2::div_up(full_config.hidden_size, group_size) *
++        (size_t)avx2::div_up(full_config.intermediate_size, group_size);
++    const size_t tp_weight_elems = (size_t)config_.intermediate_size * config_.hidden_size;
++    const size_t tp_scale_elems =
++        (size_t)avx2::div_up(config_.hidden_size, group_size) *
++        (size_t)avx2::div_up(config_.intermediate_size, group_size);
++    const size_t gate_up_weight_src_offset = (size_t)part_idx * tp_weight_elems;
++    const size_t gate_up_scale_src_offset = (size_t)part_idx * tp_scale_elems;
++    const size_t down_weight_src_col_offset = (size_t)part_idx * (size_t)config_.intermediate_size;
++    const size_t down_scale_src_block_k_offset = down_weight_src_col_offset / (size_t)group_size;
++    const int n_blocks_n = avx2::div_up(full_config.hidden_size, group_size);
++    const int full_n_blocks_k = avx2::div_up(full_config.intermediate_size, group_size);
++    const int tp_n_blocks_k = avx2::div_up(config_.intermediate_size, group_size);
++
++    pool->do_work_stealing_job(
++        config_.expert_num * 3, nullptr,
++        [&, this](int task_id) {
++          const int expert_idx = task_id / 3;
++          const int proj = task_id % 3;
++          const size_t logical_id = expert_map(physical_to_logical_map, (uint64_t)expert_idx);
++          if (proj == 0) {
++            const uint8_t* w_src = use_per_expert_ptrs
++                ? ((const uint8_t*)full_config.gate_projs[0][logical_id] + gate_up_weight_src_offset)
++                : ((const uint8_t*)full_config.gate_proj + logical_id * full_weight_elems + gate_up_weight_src_offset);
++            const float* s_src = use_per_expert_ptrs
++                ? ((const float*)full_config.gate_scales[0][logical_id] + gate_up_scale_src_offset)
++                : ((const float*)full_config.gate_scale + logical_id * full_scale_elems + gate_up_scale_src_offset);
++            std::memcpy(gate_bb_[expert_idx]->b, w_src, tp_weight_elems);
++            std::memcpy(gate_bb_[expert_idx]->d, s_src, sizeof(float) * tp_scale_elems);
++          } else if (proj == 1) {
++            const uint8_t* w_src = use_per_expert_ptrs
++                ? ((const uint8_t*)full_config.up_projs[0][logical_id] + gate_up_weight_src_offset)
++                : ((const uint8_t*)full_config.up_proj + logical_id * full_weight_elems + gate_up_weight_src_offset);
++            const float* s_src = use_per_expert_ptrs
++                ? ((const float*)full_config.up_scales[0][logical_id] + gate_up_scale_src_offset)
++                : ((const float*)full_config.up_scale + logical_id * full_scale_elems + gate_up_scale_src_offset);
++            std::memcpy(up_bb_[expert_idx]->b, w_src, tp_weight_elems);
++            std::memcpy(up_bb_[expert_idx]->d, s_src, sizeof(float) * tp_scale_elems);
++          } else {
++            const uint8_t* w_src = use_per_expert_ptrs
++                ? (const uint8_t*)full_config.down_projs[0][logical_id]
++                : ((const uint8_t*)full_config.down_proj + logical_id * full_weight_elems);
++            const float* s_src = use_per_expert_ptrs
++                ? (const float*)full_config.down_scales[0][logical_id]
++                : ((const float*)full_config.down_scale + logical_id * full_scale_elems);
++            uint8_t* w_dst = down_bb_[expert_idx]->b;
++            for (int row = 0; row < full_config.hidden_size; row++) {
++              std::memcpy(w_dst + (size_t)row * (size_t)config_.intermediate_size,
++                          w_src + (size_t)row * (size_t)full_config.intermediate_size + down_weight_src_col_offset,
++                          (size_t)config_.intermediate_size);
++            }
++            float* s_dst = down_bb_[expert_idx]->d;
++            for (int bn = 0; bn < n_blocks_n; bn++) {
++              std::memcpy(s_dst + (size_t)bn * tp_n_blocks_k,
++                          s_src + (size_t)bn * full_n_blocks_k + down_scale_src_block_k_offset,
++                          sizeof(float) * tp_n_blocks_k);
++            }
++          }
++        },
++        nullptr);
++  }
++
+   void load_weights() {
+     auto& quant_config = config_.quant_config;
+     int group_size = quant_config.group_size;
+@@ -476,6 +547,13 @@
+     if (config.gate_projs.empty() && config.gate_proj == nullptr) {
+       throw std::runtime_error("no weight source");
+     }
++    if (!tps.empty()) {
++      pool->dispense_backend()->do_numa_job([&, this](int i) {
++        static_cast<AVX2_FP8_MOE_TP<K>*>(tps[i].get())->load_weights_direct(config, i);
++      });
++      this->weights_loaded = true;
++      return;
++    }
+     const bool use_per_expert_ptrs = !config.gate_projs.empty();
+ 
+     const size_t full_weight_elems = (size_t)config.intermediate_size * config.hidden_size;

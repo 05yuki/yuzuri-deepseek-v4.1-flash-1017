@@ -1,16 +1,16 @@
 # What it needs
 
 RAM and VRAM play different parts.
-RAM holds every routed expert, so it has to be large enough.
+Host RAM caches routed experts. When the cache cannot hold them all, kt-kernel reads the remaining experts from disk as needed.
 VRAM has to hold the dense layers and the part of the KV pool the attention scans in full.
 The rest of the GPU memory is working room, and each use of it shrinks when there is less.
 
 ## RAM
 
-- A 512 GB class machine.
-- The server uses 333 GiB at its peak on two GPUs, measured over one run of `tools/qualify.sh`.
-- That is with the 1-byte E8M0 scale arenas and the 2/4-bit packed scale DMA.
-- The prebuilt archive of tag `2026-11-14-1514`, which has neither, used 385 GiB in the same run.
+- We recommend 512 GB of host RAM.
+- One two-GPU run of `tools/qualify.sh` peaked at 333 GiB of host RAM.
+- That run used the 1-byte E8M0 scale arenas and the 2/4-bit packed scale DMA.
+- The prebuilt archive of tag `2026-11-14-1514`, which has neither, peaked at 385 GiB in a separate run.
 - Most of it is the MXFP4 CPU experts on 2 MB pages.
 - The prefix cache's copy in host memory adds about 5 GiB a GPU.
 - Yuzuri makes one expert pool per NUMA node and uses every physical core.
@@ -22,14 +22,15 @@ The rest of the GPU memory is working room, and each use of it shrinks when ther
 - The launch is `numactl -N 0 -m 0 env CUDA_VISIBLE_DEVICES=0 MODEL=<checkpoint dir> ./serve.sh`.
 - Yuzuri then keeps as many experts in an expert cache as the node's free memory holds.
 - The other experts are read from the checkpoint on the drive when the routing picks them.
-- Decode is 23.0 tok/s and a 35,000-token prefill 35.4 s there, against 40.6 tok/s and 18.4 s with both sockets ([README](../README.md#results)).
+- The [one-socket run](../reports/2026-12-05-one-socket.md) reached 24.5 tok/s on Japanese prose and took 32.8 s for 35K prefill.
+- With [both sockets and the same GPU count](../reports/2026-12-05-one-gpu.md), decode reached 41.1 tok/s and 35K prefill took 23.3 s.
 - A machine with one socket and 256 GB has not been run with this repository.
 
 ## GPU
 
 - One or two cards of 16 GB, SM120 (RTX 50).
 - `CUDA_VISIBLE_DEVICES` picks the GPUs, and each one is a tensor-parallel rank.
-- The KV pool always covers the whole 1,048,576-token context.
+- By default, the KV pool covers the whole 1,048,576-token context.
 - On two cards the whole pool is on the GPUs.
 - On one card the compressed KV that does not fit (0.70 GiB at 1M tokens) lives in host memory ([kv-cache.md](kv-cache.md#the-kv-pool-past-the-gpu)).
 - The prefill chunk is sized to the memory that is left, so a card with less room runs smaller chunks and a slower prefill.
@@ -42,12 +43,15 @@ The rest of the GPU memory is working room, and each use of it shrinks when ther
 
 ## Disk
 
-- About 500 GB on NVMe.
-- The checkpoint is 476 GiB (510 GB).
+- The checkpoint alone requires 476 GiB (about 511 GB) on NVMe.
 - `.venv` is 8.6 GB and the upstream clones about 1 GB.
-- The load runs at the drive's speed.
-- The engram rows are read from the drive during inference, so its random read rate limits the prefill ([README](../README.md#prefill-and-the-drive)).
-- Keep free space on the drive and run `fstrim` on its mount.
+- Leave extra space for build artifacts, toolkit wheels and runtime caches.
+- The engram rows are read from the drive during inference, so random read throughput can affect prefill ([README](../README.md#prefill-and-the-drive)).
+
+On the WD Blue SN5100, one random 35K prompt required about 1.86 million reads.
+With the drive 99% full and never trimmed, the engram shard sustained 100,000–110,000 reads/s.
+Two-GPU prefill took 22 s in that test.
+The faster runs followed both a cleanup and `fstrim`, so the individual effects of those changes are unknown.
 
 ## Software
 
@@ -56,13 +60,13 @@ The rest of the GPU memory is working room, and each use of it shrinks when ther
 - The libnuma and hwloc headers (Debian/Ubuntu: `libnuma-dev libhwloc-dev`) for the kt-kernel build.
 - A CUDA 13 toolkit for the kt-kernel build.
 - With a prebuilt archive (`PREBUILT=`, [setup.md](setup.md#prebuilt-pieces)) the kt-kernel build is skipped, and gcc/g++, `libnuma1` and `libgomp1` are enough.
-- The kernels compiled at run time use the system toolkit when it is CUDA 13.x.
-- With glibc 2.42 or later that toolkit must be 13.2 or newer: older headers declare `rsqrt` differently from glibc.
+- `setup.sh` checks `CUDA_HOME` for CUDA 13 before selecting a source build or prebuilt archive.
+- On glibc 2.42 or later, the CUDA headers must also declare `rsqrt` compatibly. See [the compatibility check](../lib/cuda-home.sh).
 - Without a usable toolkit, `setup.sh` downloads NVIDIA's toolkit wheels (CUDA 13.2, pinned in `lib/cuda-wheels.txt`, 1.3 GB) into `build/`.
-- Nothing outside the checkout changes, and `CUDA_WHEELS=0` forbids the download.
+- Set `CUDA_WHEELS=0` to prevent the download. Setup then stops if the system toolkit fails the checks.
 - The Python packages are pinned in `requirements.txt`.
 
-The versions the results were measured with:
+The [December 5 reports](../README.md#results) used the following versions.
 
 | piece | version |
 |---|---|
@@ -70,13 +74,12 @@ The versions the results were measured with:
 | NVIDIA driver | 615.71.09 |
 | Python | 3.12.14 |
 | torch | 2.14.1 + cu130 |
-| FlashInfer | 0.7.4 |
+| FlashInfer | 0.7.5.post1 |
 | CUDA toolkit | 13.1 |
 
 ## Host settings
 
-None of them is needed to start.
-They are recommended, set as root and persistently.
+These optional settings affect the entire host and require root privileges. Review them against your host’s memory configuration before applying them.
 
 - `echo advise > /sys/kernel/mm/transparent_hugepage/shmem_enabled`.
   The expert arenas want 2 MB pages.

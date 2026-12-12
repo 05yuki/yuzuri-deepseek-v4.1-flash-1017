@@ -9,9 +9,9 @@
 1. Clones sgl-project/sglang at `ab8a0456` and applies the six patches of `patches/sglang-v41/`.
 2. Clones kvcache-ai/ktransformers at `ca198c5` with its llama.cpp and pybind11 submodules, and applies `patches/kt-*.patch`.
 3. Creates `.venv` (Python 3.12) from `requirements.txt` and installs the patched SGLang in place.
-4. Chooses the CUDA toolkit for the kernels compiled at run time: the system's when it is usable, otherwise NVIDIA's wheels under `build/`.
+4. Selects a compatible CUDA 13 toolkit or assembles one from NVIDIA wheels under `build/`. See [toolkit selection](requirements.md#software).
 5. Builds kt-kernel for this CPU and the visible GPUs' compute capability, or installs the wheel of a prebuilt archive.
-6. Builds the engram row store, `engram-adapter/librow_store.so`.
+6. Builds or installs the engram row store, `engram-adapter/librow_store.so`.
 7. Clones Yuzuri at the commit pinned in `YUZURI_COMMIT` into `third_party/yuzuri` and attaches it to the venv (`setup.sh --package`).
 8. With `MODEL` set, writes the engram manifest from the checkpoint's headers (`state/engram-<model>/engram-manifest.json`).
 9. With `GGUF` set, writes the pack's config directory and its engram manifest under `state/gguf-<pack>/` ([gguf.md](gguf.md)).
@@ -49,10 +49,10 @@ Headers and libraries outside the system paths go in through `CPLUS_INCLUDE_PATH
 - It holds the engram row store and hwloc.
 - It is built from KTransformers `ca198c5` with the patches of this repository, on Ubuntu 24.04, so it runs on glibc 2.39 and later.
 - It is for the pinned torch (`requirements.txt`) and Python 3.12.
-- Its `manifest.json` names the pinned trees, the torch, CUDA and Python versions and every file's SHA-256; `setup.sh` checks them all.
-- With it, nothing of kt-kernel is built at setup, and no system CUDA toolkit is needed.
+- `setup.sh` verifies the file hashes listed in `manifest.json`, the torch version, the Python major and minor versions and the KTransformers commit.
+- The archive skips the kt-kernel build. Setup still selects a toolkit for runtime compilation.
 
-Without an archive, kt-kernel's CMake build needs a system CUDA 13 toolkit.
+Without an archive, `setup.sh` builds kt-kernel with the selected `CUDA_HOME/bin` first on `PATH`.
 The MMQ extension is then built by Yuzuri at the first launch, from 33 files of llama.cpp at `23b0202` that `lib/llama-mmq.sh` fetches, patches and checks byte for byte.
 
 ## What serve.sh does
@@ -82,7 +82,7 @@ Logs go to `logs/<model>/<timestamp>/`, and `logs/<model>/current` links to the 
 
 The first launch of a setup compiles SGLang's and FlashInfer's kernels and measures the prefill plan.
 Later launches reuse the cache (`.cache/` in the checkout).
-On the test machine later launches were up after 198 s on two GPUs ([README](../README.md#results)).
+The [December 5 two-GPU run](../reports/2026-12-05-two-gpus.md) took 298 s to start after the initial compilation.
 
 ### Variables
 

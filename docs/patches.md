@@ -5,8 +5,9 @@
 ## SGLang: the six model patches (`patches/sglang-v41/`)
 
 They are applied to SGLang main at `ab8a0456`, in this order.
-They change `python/sglang/srt/models/deepseek_v4.py`, its attention kernels and its KV pool: the model's own files.
-Nothing else in SGLang is patched; the rest comes from Yuzuri's hooks at startup.
+The patches touch model code, attention kernels, the KV pool, engram loading and environment settings (`srt/environ.py`).
+See [the patch files](../patches/sglang-v41/) for the full diffs.
+Yuzuri loads additional hooks at startup.
 
 | patch | what it does | switch (`serve.sh` sets it) |
 |---|---|---|

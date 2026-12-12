@@ -12,7 +12,8 @@ Clients then send `Authorization: Bearer <key>`.
 The prefix cache is on, with a copy in host memory (SGLang's HiCache).
 
 - A prompt that starts like an earlier one reads that part from the cache.
-- The same 35,000-token prompt again takes 2 s instead of 20 s.
+- In the [two-GPU test](../reports/2026-12-05-two-gpus.md), the first 35,000-token request took 11.2 s.
+  Repeating it took 2.0 s and reused 34,816 tokens.
 - A prefix the GPU has given up is loaded back from host memory instead of computed again.
 - The host copy is twice the GPU pool (`DSV41_HICACHE_RATIO`).
 - `DSV41_HICACHE=0` keeps the cache on the GPU only.
@@ -31,4 +32,4 @@ The OpenAI API returns a tool call in `message.tool_calls` and the model's think
 - The prompt is rendered by SGLang's `deepseek-recipe` package.
 - It differs from the checkpoint's `encoding/encoding.py` in three places, tool namespaces among them ([model.md](model.md#encoding-encoding)).
 - `tools/tool-call-check.py [URL]` checks a running server: a call, the same call streamed, the answer after the tool's result, and a call with thinking on.
-- All four pass; a namespaced tool is reported as the known gap above.
+- All four checks passed in the [two-GPU report](../reports/2026-12-05-two-gpus.md). See [namespace limitations](model.md#encoding-encoding).

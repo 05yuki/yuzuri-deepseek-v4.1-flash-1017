@@ -2,7 +2,7 @@
 
 What each of Yuzuri's features does for this model, and what the launch loses without it.
 
-`serve.sh` turns every feature on.
+`serve.sh` uses Yuzuri’s default feature selection unless you specify exclusions.
 `YUZURI_WITHOUT=<names> ./serve.sh` starts the server without the named features, comma separated.
 A feature that needs another one goes off with it.
 

@@ -20,13 +20,13 @@
 
 ## Measured
 
-- Decode on Japanese prose: four prompts, 1,024 tokens each, the median.
+- Decode on Japanese prose: the median throughput across four prompts, each requesting up to 1,024 tokens. Timing includes the short prompt’s prefill.
 - Decode on six other kinds of text (`tools/bench.py --other-text`).
-- The prefill of a 35,000-token prompt of random token ids, twice with different ids.
+- Two distinct random prompts of 35,000 tokens each. The [results table](../README.md#results) uses the second run. The prefix cache check repeats a separate prompt.
 - The time until the server is up, and the hot expert slots at the first lend.
 
 `tools/bench.py` measures the same against a running server.
-`tools/bench.py --prefill-only --lengths 131072,524288,1000000` measures longer prompts; it takes about an hour.
+`tools/bench.py --prefill-only --lengths 65536,131072,524288,1000000` measures longer prompts; it takes about an hour.
 
 ## The NLL
 

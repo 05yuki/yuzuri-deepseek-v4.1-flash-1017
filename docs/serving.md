@@ -1,11 +1,31 @@
 # Serving
 
 The server speaks SGLang's OpenAI-compatible API on `127.0.0.1:8080`.
-It runs one request at a time.
-More than one request at a time has not been measured with this repository.
 
 To serve other machines, set `SGLANG_HOST=0.0.0.0` and `SGLANG_API_KEY=<key>`.
 Clients then send `Authorization: Bearer <key>`.
+
+## Concurrent requests
+
+`SGLANG_MAX_RUNNING_REQUESTS` sets an upper bound on active requests. It defaults to 1.
+With `MODEL` exported, start a server that can handle up to four requests:
+
+```bash
+SGLANG_MAX_RUNNING_REQUESTS=4 ./serve.sh
+```
+
+With the recipe's default scheduling options, SGLang gives eligible prefills priority.
+For example, if a fourth prompt arrives while three requests are decoding, those streams can pause.
+Once the new prompt is ready, all four can decode in a single batch.
+If the active slots are full or the next prompt cannot fit, decode can continue while requests wait.
+
+The aim is to improve aggregate throughput and reduce the time to complete the group.
+Consecutive streamed prefills can share scratch space across prompts, reducing repeated memory transfers.
+Short prompts can end that reuse. Each active sequence also consumes space in the shared KV pool.
+A longer gap between output tokens is possible even when the group finishes sooner.
+
+The [published results](../README.md#results) measure single requests.
+They do not predict throughput or per-stream latency at higher limits.
 
 ## The prefix cache
 

@@ -67,7 +67,7 @@ Yuzuri reads the checkpoint and the machine and plans the launch (`third_party/y
 - One CPU expert pool per NUMA node, on every physical core.
 - The hot experts, the KV pool and the prefill chunk.
 - The prefix cache with its copy in host memory.
-- One request at a time.
+- One active request by default. See [concurrent requests](serving.md#concurrent-requests).
 - FlashInfer autotune off, so outputs reproduce across launches.
 - Under `numactl -N <node> -m <node>` the plan is for that node alone: its cores, and an expert cache in its free memory for the experts that do not fit.
 
@@ -98,7 +98,7 @@ The [December 5 two-GPU run](../reports/2026-12-05-two-gpus.md) took 298 s to st
 | `SGLANG_HOST` | 127.0.0.1 | The address to listen on. |
 | `SGLANG_API_KEY` | | A key every request must carry. |
 | `SGLANG_CONTEXT_LENGTH` | 1,048,576 | A shorter context, and with it a smaller KV pool. |
-| `SGLANG_MAX_RUNNING_REQUESTS` | 1 | Requests decoded together. A long prompt holds the others while it prefills. |
+| `SGLANG_MAX_RUNNING_REQUESTS` | 1 | Maximum active requests. Ready requests can share a decode batch. See [scheduling](serving.md#concurrent-requests). |
 | `SGLANG_SERVED_NAME` | | The model name the API reports. |
 | `SGLANG_EXTRA_ARGS` | | More arguments for the SGLang server. |
 | `DSV41_HICACHE` | 1 | 0 keeps the prefix cache on the GPU only. |

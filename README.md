@@ -135,9 +135,16 @@ Only one drive was tested. See [storage observations](docs/requirements.md#disk)
 The [six SGLang patches](docs/patches.md) cover attention, KV layouts, engram prefetch, FP8 projections and GGUF loading.
 Yuzuri loads additional hooks at startup.
 
+## Concurrent requests
+
+The launcher defaults to one active request. To allow up to four, use `SGLANG_MAX_RUNNING_REQUESTS=4 ./serve.sh` with `MODEL` set.
+The scheduler prioritizes eligible prefills so that ready requests can decode together.
+This favors throughput across requests at the cost of possible pauses in ongoing streams.
+See [scheduling and memory use](docs/serving.md#concurrent-requests).
+
 ## Limitations
 
-- The measurements cover one request at a time.
+- The [reported results](#results) cover one request at a time.
 - The one-socket result comes from a dual-socket host with a NUMA restriction.
 - Tool namespaces have [known limitations](docs/model.md#encoding-encoding).
 

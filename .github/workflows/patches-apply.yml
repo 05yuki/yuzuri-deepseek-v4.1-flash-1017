@@ -55,7 +55,8 @@ jobs:
           git checkout -q FETCH_HEAD
           for p in kt-kernel-tree kt-kernel-cpu-handoff kt-kernel-expert-cache kt-kernel-gguf \
                    kt-llamafile-iq2xs kt-llamafile-iquants kt-llamafile-iq4lut kt-kernel-gguf-kernel-guard \
-                   kt-kernel-decode-tasks; do
+                   kt-kernel-decode-tasks kt-kernel-mxfp4-e8m0-arena kt-kernel-nvfp4-scale-codes \
+                   kt-kernel-backend-by-launch kt-kernel-bf16-p12-arena kt-kernel-bf16-mxfp4-prefill; do
             git apply --whitespace=nowarn "../patches/$p.patch"
           done
           llama=$(git ls-tree HEAD third_party/llama.cpp | awk '{print $3}')
@@ -68,3 +69,7 @@ jobs:
         run: |
           for f in setup.sh serve.sh lib/*.sh tools/*.sh; do bash -n "$f"; done
           python3 -m py_compile tools/*.py engram-adapter/*.py patches/*.py
+
+      - name: engram-adapter C++ build check
+        run: |
+          g++ -O2 -std=c++17 -shared -fPIC -pthread engram-adapter/row_store.cpp -o /tmp/librow_store.so

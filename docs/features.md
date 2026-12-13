@@ -8,6 +8,7 @@ A feature that needs another one goes off with it.
 
 ## How the numbers were taken
 
+- **Measured 2026-11-18** (feature-ablation baseline; see [README.md](../README.md) for current headline throughput).
 - Two GPUs, both sockets, the MXFP4 checkpoint, one request at a time.
 - One launch for each row, with that row's features off and everything else on.
 - Decode is the median of four Japanese prose replies of 1,024 tokens.

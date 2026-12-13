@@ -37,6 +37,11 @@ A prebuilt archive holds the same build ([setup.md](setup.md#prebuilt-pieces)).
 | `kt-kernel-expert-cache` | A cache of the experts in RAM for a NUMA node that cannot hold them all. |
 | `kt-kernel-gguf`, `kt-llamafile-iq2xs`, `kt-llamafile-iquants`, `kt-llamafile-iq4lut`, `kt-kernel-gguf-kernel-guard` | kt-kernel's backend for GGUF experts, its x86 kernels and the check at load (used by `GGUF=<dir> ./serve.sh`; see [gguf.md](gguf.md)). |
 | `kt-kernel-decode-tasks` | The CPU experts' decode: the end of a gate+up job is handed out in smaller tasks so the threads finish together, a thread keeps its copy of the input row for the call, and the decode loop reads two-bit scale codes where a matrix holds at most four scales. Bit-identical output. |
+| `kt-kernel-mxfp4-e8m0-arena` | Packs MXFP4 E8M0 scales into the CPU expert arena for zero-copy streaming and compact decode loads. |
+| `kt-kernel-nvfp4-scale-codes` | Adds compact scale-code tables for NVFP4 CPU expert kernels. |
+| `kt-kernel-backend-by-launch` | Selects the kt-kernel CPU backend per launch without rebuilding the shared library. |
+| `kt-kernel-bf16-p12-arena` | Unified `P12B` 12-bit lossless BF16 CPU expert arenas shared across streaming prefill and hot-slot fills. |
+| `kt-kernel-bf16-mxfp4-prefill` | Per-expert BF16 hybrid CPU+GPU prefill (`MR6xNR2` L1d `gemm_bf16_p12`) and zero-HADD offset-`VPMADDUBSW` MXFP4 CPU prefill. |
 | `kt-kernel-load-prefetch.py` | Changes the installed kt-kernel: each expert layer is read into the page cache in parallel before it is copied. |
 
 `kt-kernel-tree` in parts:

@@ -4351,23 +4351,36 @@ diff --git a/kt-kernel/python/experts_base.py b/kt-kernel/python/experts_base.py
 index 827a60c..88f9a33 100644
 --- a/kt-kernel/python/experts_base.py
 +++ b/kt-kernel/python/experts_base.py
-@@ -285,8 +285,13 @@ class KExpertsCPUBuffer:
+@@ -238,9 +238,12 @@ class KExpertsCPUBuffer:
+ 
+         pin_memory = True
+ 
++        capturing = torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+         if batch_size in cls.capture_buffers:
+             return cls.capture_buffers[batch_size]
+         if batch_size == cls.temp_bs:
++            if batch_size in cls.capture_bs or capturing:
++                cls.capture_buffers[batch_size] = cls.temp_buffer
+             return cls.temp_buffer
+ 
+         input_tensor_cpu = [
+@@ -285,8 +288,14 @@ class KExpertsCPUBuffer:
              bsz_tensor_cpu,
              output_gpu,
          )
 -        if batch_size in cls.capture_bs:
--            cls.capture_buffers[batch_size] = cur_buffer
-+        # Cache buffers for every size unconditionally.  A CUDA graph captured
-+        # around submit_forward bakes these pinned-host pointers into the
-+        # graph; the old temp-slot scheme dropped a buffer as soon as a
-+        # different size was requested, so a graph captured against the temp
-+        # buffer segfaulted on replay.  Each cached size costs only a few
-+        # hundred KiB of pinned memory.
-+        cls.capture_buffers[batch_size] = cur_buffer
++        # Cache buffers only for graph-captured sizes (declared capture_bs or
++        # while a CUDA graph capture is active on the current stream).  A CUDA
++        # graph around submit_forward bakes pinned-host and output_gpu pointers
++        # into the graph, so any captured size (including promoted temp_buffer)
++        # must stay alive for replay; ordinary eager CPU-path extends reuse the
++        # single temp_buffer slot instead of leaking GPU + pinned host memory.
++        if batch_size in cls.capture_bs or capturing:
+             cls.capture_buffers[batch_size] = cur_buffer
          cls.temp_bs = batch_size
          cls.temp_buffer = cur_buffer
          return cur_buffer
-@@ -403,6 +408,7 @@ class BaseMoEWrapper(_MoEBase, ABC):
+@@ -403,6 +412,7 @@ class BaseMoEWrapper(_MoEBase, ABC):
          method: str = "AMXINT4",
          numa_nodes: Optional[List[int]] = None,
          swiglu_limit: float = 0.0,

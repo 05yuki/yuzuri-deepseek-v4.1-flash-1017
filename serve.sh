@@ -136,13 +136,21 @@ fi
 # RAM this launch takes beside the experts and Yuzuri's own count: the engram row cache, and HiCache's pages
 # (6 GiB a rank at ratio 2). Yuzuri reads it only when the experts do not fit in RAM (one socket of 256 GB):
 # what is left is then kt-kernel's cache of the experts, the rest read from the checkpoint as they are routed
-extra_gib="$DSV41_CACHE_GIB"
-[[ "${DSV41_HICACHE:-1}" != "0" ]] && extra_gib=$(( extra_gib + 3 * ${DSV41_HICACHE_RATIO:-2} * ${SGLANG_TP:-$n_gpus} ))
+extra_gib="$("$python" -c 'import math, sys
+cache = float(sys.argv[1])
+hicache = sys.argv[2] != "0"
+ratio = float(sys.argv[3])
+tp = int(sys.argv[4])
+print(math.ceil(cache + (3.0 * ratio * tp if hicache else 0.0)))
+' "$DSV41_CACHE_GIB" "${DSV41_HICACHE:-1}" "${DSV41_HICACHE_RATIO:-2}" "${SGLANG_TP:-$n_gpus}")"
 args+=(--host-extra-gb "$extra_gib")
 # SGLANG_HOST=0.0.0.0 serves other machines too; then set SGLANG_API_KEY, which every request must carry
 # YUZURI_WITHOUT=<features>: a launch without some of Yuzuri's features (docs/features.md measures each this way)
 [[ -n "${YUZURI_WITHOUT:-}" ]] && args+=(--without "$YUZURI_WITHOUT")
-[[ -n "${SGLANG_API_KEY:-}" ]] && args+=(--server-arg="--api-key $SGLANG_API_KEY")
+if [[ -n "${SGLANG_API_KEY:-}" ]]; then
+  api_key_q="$("$python" -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$SGLANG_API_KEY")"
+  args+=(--server-arg="--api-key $api_key_q")
+fi
 [[ -n "${SGLANG_EXTRA_ARGS:-}" ]] && args+=(--server-arg="$SGLANG_EXTRA_ARGS")
 # Yuzuri's front.py passes its serve.py arguments (port, host, log-dir, YUZURI_PARK=1, --beside, ...) here
 if [[ -n "${YUZURI_SERVE_ARGS:-}" ]]; then

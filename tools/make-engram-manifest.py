@@ -8,6 +8,7 @@ Only the safetensors headers are read.
 usage: python make-engram-manifest.py <model dir> <out dir>
        (writes <out dir>/engram-manifest.json; set DSV41_ENGRAM_DIR to <out dir>)
 """
+import hashlib
 import json
 import re
 import struct
@@ -25,9 +26,11 @@ for key, shard in sorted(weight_map.items()):
     scale_key = f"layers.{layer}.engram.embed.scale"
     if weight_map.get(scale_key) != shard:
         raise SystemExit(f"{scale_key} is not in {shard}")
-    with open(model / shard, "rb") as f:
+    shard_path = model / shard
+    with open(shard_path, "rb") as f:
         n = struct.unpack("<Q", f.read(8))[0]
-        header = json.loads(f.read(n))
+        raw_header = f.read(n)
+        header = json.loads(raw_header)
     w, s = header[key], header[scale_key]
     rows, dim = w["shape"]
     blocks = s["shape"][1]
@@ -36,6 +39,8 @@ for key, shard in sorted(weight_map.items()):
     base = 8 + n
     layers[layer] = {
         "file": shard,
+        "file_size": shard_path.stat().st_size,
+        "header_sha256": hashlib.sha256(raw_header).hexdigest(),
         "rows": rows,
         "dim": dim,
         "blocks": blocks,

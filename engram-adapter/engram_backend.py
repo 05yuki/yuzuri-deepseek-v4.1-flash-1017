@@ -258,6 +258,22 @@ def install(module):
         # which. Offsets default to the flat layout: weights first, then scales.
         base = Path(os.environ.get("DSV41_ENGRAM_BASE") or manifest.get("base_dir") or table_dir)
         path = base / meta["file"]
+        if "file_size" in meta:
+            actual_size = path.stat().st_size
+            if actual_size != int(meta["file_size"]):
+                raise RuntimeError(
+                    f"engram shard {path} size {actual_size} != manifest {meta['file_size']}; "
+                    f"remove {table_dir / name} to regenerate"
+                )
+        if "header_sha256" in meta:
+            import hashlib, struct
+            with open(path, "rb") as fh:
+                hdr_len = struct.unpack("<Q", fh.read(8))[0]
+                hdr_hash = hashlib.sha256(fh.read(hdr_len)).hexdigest()
+            if hdr_hash != meta["header_sha256"]:
+                raise RuntimeError(
+                    f"engram shard {path} header mismatch; remove {table_dir / name} to regenerate"
+                )
         woff = int(meta.get("weight_offset", 0))
         soff = int(meta.get("scale_offset", meta["weight_bytes"]))
         assert meta["rows"] == num_embeddings, (meta["rows"], num_embeddings)
@@ -365,7 +381,7 @@ def install(module):
                 self._staging[key] = (ids, w, s, dw, ds, seq)
         ids, w, s, dw, ds, seq = self._staging[key]
         wk = (dev, ids.data_ptr(), count)
-        if wk not in self._works and len(self._works) >= 256:
+        if wk not in self._works and len(self._works) >= 256 and not torch.cuda.is_current_stream_capturing():
             # every prompt's last chunk is a new count; drop the prefill-sized
             # ones once their callbacks have run (the decode ones stay)
             torch.cuda.current_stream().synchronize()

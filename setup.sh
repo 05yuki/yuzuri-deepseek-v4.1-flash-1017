@@ -63,6 +63,7 @@ if [[ ! -d third_party/ktransformers/.git ]]; then
   git clone --filter=blob:none https://github.com/kvcache-ai/ktransformers.git third_party/ktransformers
 fi
 if ! built_as third_party/ktransformers/.yuzuri-1017-patched "$kt_variant"; then
+  git -C third_party/ktransformers fetch --quiet origin "$KT_COMMIT"
   git -C third_party/ktransformers checkout --quiet --force "$KT_COMMIT"
   git -C third_party/ktransformers clean -fdq
   git -C third_party/ktransformers submodule update --init --force --quiet third_party/llama.cpp third_party/pybind11
@@ -163,15 +164,16 @@ fi
 
 step "kt-kernel (CPU experts)"
 site="$("$py" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+kt_marker=".venv/.kt-kernel-done"
 if [[ -n "$prebuilt" ]]; then
   kt_built="prebuilt $(sha256sum "$prebuilt"/kt_kernel-*.whl | cut -c1-12)"
-  if ! built_as build/.kt-kernel-done "$kt_built"; then
+  if ! built_as "$kt_marker" "$kt_built"; then
     echo "the archive's wheel: $(basename "$prebuilt"/kt_kernel-*.whl) (every CPU variant, picked at import)"
     pip_install --no-deps "$prebuilt"/kt_kernel-*.whl
     "$py" patches/kt-kernel-load-prefetch.py "$site"
-    echo "$kt_built" > build/.kt-kernel-done
+    echo "$kt_built" > "$kt_marker"
   fi
-elif ! built_as build/.kt-kernel-done "$kt_variant"; then
+else
   if [[ -z "${KT_CUDA_ARCHS:-}" ]] && command -v nvidia-smi >/dev/null; then
     KT_CUDA_ARCHS="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | tr -d . | sort -u | paste -sd';')"
   fi
@@ -179,11 +181,14 @@ elif ! built_as build/.kt-kernel-done "$kt_variant"; then
   export CPUINFER_CPU_INSTRUCT="${CPUINFER_CPU_INSTRUCT:-NATIVE}"
   # the CUDA side (stream memops, the streamed prefill's helpers)
   export CPUINFER_USE_CUDA="${CPUINFER_USE_CUDA:-1}"
-  echo "CUDA archs $CPUINFER_CUDA_ARCHS, CPU target $CPUINFER_CPU_INSTRUCT"
-  PATH="$CUDA_HOME/bin:$here/.venv/bin:$PATH" pip_install --no-deps --no-build-isolation third_party/ktransformers/kt-kernel
-  # each expert layer is read into the page cache in parallel before kt-kernel copies it
-  "$py" patches/kt-kernel-load-prefetch.py "$site"
-  echo "$kt_variant" > build/.kt-kernel-done
+  kt_build_key="$kt_variant arch=$CPUINFER_CUDA_ARCHS cpu=$CPUINFER_CPU_INSTRUCT cuda=$CPUINFER_USE_CUDA"
+  if ! built_as "$kt_marker" "$kt_build_key"; then
+    echo "CUDA archs $CPUINFER_CUDA_ARCHS, CPU target $CPUINFER_CPU_INSTRUCT"
+    PATH="$CUDA_HOME/bin:$here/.venv/bin:$PATH" pip_install --no-deps --no-build-isolation third_party/ktransformers/kt-kernel
+    # each expert layer is read into the page cache in parallel before kt-kernel copies it
+    "$py" patches/kt-kernel-load-prefetch.py "$site"
+    echo "$kt_build_key" > "$kt_marker"
+  fi
 fi
 
 step "engram row store (engram-adapter/librow_store.so)"

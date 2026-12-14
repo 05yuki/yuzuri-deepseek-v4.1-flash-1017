@@ -96,7 +96,7 @@ void pin_io_thread() {
     long a = std::strtol(p, &end, 10), b = a;
     if (end == p) break;
     if (*end == '-') b = std::strtol(end + 1, &end, 10);
-    for (long c = a; c <= b && c < CPU_SETSIZE; c++) CPU_SET(c, &set);
+    for (long c = a < 0 ? 0 : a; c <= b && c < CPU_SETSIZE; c++) CPU_SET(c, &set);
     p = *end == ',' ? end + 1 : end;
   }
   if (CPU_COUNT(&set)) pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
@@ -581,13 +581,13 @@ extern "C" void row_store_lookup(void *opaque) {
       map_to_uniq[k] = uint32_t(uniq.size() - 1);
     }
 
+    if (!s->resident) g_active_lookups.fetch_add(1, std::memory_order_relaxed);
     if (s->resident || uniq.size() == 1 || s->io.threads.empty()) {
       for (auto &u : uniq) u.ok = read_row(s, uint64_t(u.id), u.row);
     } else {
-      g_active_lookups.fetch_add(1, std::memory_order_relaxed);
       io_run_batch(s, uniq.data(), uniq.size());
-      g_active_lookups.fetch_sub(1, std::memory_order_relaxed);
     }
+    if (!s->resident) g_active_lookups.fetch_sub(1, std::memory_order_relaxed);
     s->miss_ns.fetch_add(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_miss).count(),
         std::memory_order_relaxed);

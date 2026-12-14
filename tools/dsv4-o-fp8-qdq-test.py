@@ -52,3 +52,4 @@ for path in paths:
         rel = ((got.float() - o.float()).norm() / o.float().norm()).item()
         print(msg + f"; relative change {rel:.4f}")
 print("PASS" if bad == 0 else f"FAIL ({bad})")
+sys.exit(1 if bad else 0)

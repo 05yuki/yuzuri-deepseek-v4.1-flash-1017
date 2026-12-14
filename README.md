@@ -1,6 +1,6 @@
-# DeepSeek-V4.1-Flash-1017 on one or two 16 GB GPUs
+# DeepSeek-V4.1-Flash-1017 and 1214 on one or two 16 GB GPUs
 
-Run [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) locally with SGLang, KTransformers and Yuzuri.
+Run [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) or [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) locally with SGLang, KTransformers and Yuzuri.
 The server exposes an OpenAI-compatible API and supports a context of 1,048,576 tokens.
 
 [Requirements](#requirements) · [Quick start](#quick-start) · [Documentation](#documents)
@@ -18,6 +18,8 @@ See [software versions](docs/requirements.md#software) and the individual report
 |---|---:|---:|---:|
 | Japanese prose decode (median of four prompts) | 59.0 tok/s | 41.1 tok/s | 24.5 tok/s |
 | 35K prefill | 10.7 s (3,272 tok/s) | 23.3 s (1,499 tok/s) | 32.8 s (1,066 tok/s) |
+
+**DeepSeek-V4.1-Flash-1214 (drop-in):** `1214` shares byte-identical `config.json`, `inference/model.py`, `inference/kernel.py`, and `tokenizer_config.json` with `1017` and runs unchanged with `MODEL=/path/to/DeepSeek-V4.1-Flash-1214 ./serve.sh`. Verified live on 2× RTX 5070 Ti (2026-12-14, local Yuzuri build): 4-prompt Japanese prose decode median **56.8 tok/s** (warm **60.0–65.1 tok/s**), 40K prefill **11.5 s (3,492 tok/s)**, and parallel tool calling (2 concurrent calls in one turn).
 | Prefix cache test, first request | 11.2 s | 23.4 s | 32.5 s |
 | Prefix cache test, repeated request | 2.0 s | 2.1 s | 6.0 s |
 | Startup after initial compilation | 298 s | 355 s | 1,032 s |

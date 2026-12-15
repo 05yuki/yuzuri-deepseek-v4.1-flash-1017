@@ -35,7 +35,8 @@ The served model is scored against the checkpoint's own reference implementation
 - The reference is DeepSeek's `inference/model.py`, run one layer at a time on one 16 GB GPU (`tools/ref-nll.py`).
 - Both score the same 24 pieces of 480 tokens, teacher-forced.
 - The pieces come from two public-domain texts in `tools/nll-text/`, one Japanese and one English.
-- `tools/nll-ref-1017.json` holds the reference's scores on an RTX 5070 Ti; its mean is 0.7185.
+- `tools/nll-ref-1017.json` holds the reference's scores for DeepSeek-V4.1-Flash-1017 on an RTX 5070 Ti; its mean is 0.7185.
+- `tools/nll-ref-1214.json` holds the reference's scores for DeepSeek-V4.1-Flash-1214 on an RTX 5070 Ti; its mean is 0.6931.
 - `QUALIFY_REF=<file>` compares against a reference run on this machine instead.
 - Launches of one build differ by about 0.002.
 - The texts are well known, so the model predicts them closely and the NLL is low.

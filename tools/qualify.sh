@@ -10,8 +10,9 @@
 #   tool calls  tools/tool-call-check.py
 #   NLL         tools/nll.py's 24 pieces against the checkpoint's reference implementation's scores
 #               (tools/ref-nll.py): within QUALIFY_NLL_TOL (0.01) nats a token. The scores are
-#               tools/nll-ref-1017.json, the reference run on an RTX 5070 Ti, or QUALIFY_REF=<file> from a
-#               run on this machine. Launches of one build differ by about 0.002; the reference run on an
+#               tools/nll-ref-1017.json (or tools/nll-ref-1214.json when MODEL/GGUF names 1214),
+#               the reference runs on an RTX 5070 Ti, or QUALIFY_REF=<file> from a run on this machine.
+#               Launches of one build differ by about 0.002; the reference run on an
 #               RTX 4080 SUPER scored 0.004 below the one on the RTX 5070 Ti.
 #   cache       the same 35,000-token prompt twice: the second reads it from the prefix cache
 #   first token tools/first-token-check.py: a plain request begins its reply with the token the same prompt
@@ -39,7 +40,13 @@ py="$here/.venv/bin/python"
 out="${1:-$here/qualify-$(date +%Y%m%d-%H%M).md}"
 work="$(mktemp -d)"
 tol="${QUALIFY_NLL_TOL:-0.01}"
-ref="${QUALIFY_REF:-$here/tools/nll-ref-1017.json}"
+if [[ -n "${QUALIFY_REF:-}" ]]; then
+  ref="$QUALIFY_REF"
+elif [[ "$src" == *1214* ]]; then
+  ref="$here/tools/nll-ref-1214.json"
+else
+  ref="$here/tools/nll-ref-1017.json"
+fi
 
 # what may name the machine, replaced in everything the report quotes
 scrub_args=(-e "s#$src#<model>#g" -e "s#$here#<repo>#g" -e "s#$HOME#~#g")

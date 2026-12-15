@@ -107,9 +107,57 @@ export SGLANG_DSV41_ENGRAM_PREFETCH_ROWS="${SGLANG_DSV41_ENGRAM_PREFETCH_ROWS:-1
 export SGLANG_MXFP4_MOE_FP32="${SGLANG_MXFP4_MOE_FP32:-1}"
 
 # --- engram from disk -----------------------------------------------------------
+# On a 1-socket (~256 GiB) host where the 269 GiB experts run from kt-kernel's expert cache, keep
+# more RAM for cached experts by defaulting to 4 GiB Engram cache and no duplicate HiCache
+# (Yuzuri's host KV already holds the full 1M context in host RAM). Explicit env vars still override.
+avail_ram_gib="$("$python" -c '
+import os, re
+nodes = None
+try:
+    for ln in open("/proc/self/status"):
+        if ln.startswith("Mems_allowed_list:"):
+            s = ln.split(":", 1)[1].strip()
+            nodes = set()
+            for part in s.split(","):
+                if "-" in part:
+                    a, b = part.split("-", 1)
+                    nodes.update(range(int(a), int(b) + 1))
+                elif part:
+                    nodes.add(int(part))
+            break
+except OSError:
+    pass
+total_kb = 0
+if nodes:
+    for n in sorted(nodes):
+        p = f"/sys/devices/system/node/node{n}/meminfo"
+        try:
+            for ln in open(p):
+                if "MemTotal:" in ln:
+                    total_kb += int(re.findall(r"\d+", ln)[-1])
+                    break
+        except OSError:
+            pass
+if not total_kb:
+    try:
+        for ln in open("/proc/meminfo"):
+            if ln.startswith("MemTotal:"):
+                total_kb = int(re.findall(r"\d+", ln)[-1])
+                break
+    except OSError:
+        pass
+print(total_kb // (1024 * 1024))
+' 2>/dev/null || echo 512)"
+if (( avail_ram_gib > 0 && avail_ram_gib < 320 )); then
+  default_cache_gib=4
+  default_hicache=0
+else
+  default_cache_gib=8
+  default_hicache=1
+fi
 export DSV41_ENGRAM_DIR="$engram_dir"
 export DSV41_ENGRAM_BASE="${DSV41_ENGRAM_BASE:-$engram_base}"
-export DSV41_CACHE_GIB="${DSV41_CACHE_GIB:-8}"
+export DSV41_CACHE_GIB="${DSV41_CACHE_GIB:-$default_cache_gib}"
 export DSV41_ENGRAM_MODE="${DSV41_ENGRAM_MODE:-nvme}"
 # the patched tree shadows any installed sglang; the adapter's sitecustomize.py installs the engram hook
 # in every worker
@@ -130,7 +178,7 @@ args+=(--tp "${SGLANG_TP:-$n_gpus}")
 # The prefix cache: a prompt that starts like an earlier one reads that part from the cache. Its pages are
 # also kept in host memory (HiCache, write-back, twice the GPU pool), so a prefix the GPU has given up is
 # loaded back instead of computed again. DSV41_HICACHE=0 keeps the cache on the GPU only.
-if [[ "${DSV41_HICACHE:-1}" != "0" ]]; then
+if [[ "${DSV41_HICACHE:-$default_hicache}" != "0" ]]; then
   args+=(--server-arg="--enable-hierarchical-cache --hicache-write-policy write_back --hicache-ratio ${DSV41_HICACHE_RATIO:-2}")
 fi
 # RAM this launch takes beside the experts and Yuzuri's own count: the engram row cache, and HiCache's pages
@@ -142,7 +190,7 @@ hicache = sys.argv[2] != "0"
 ratio = float(sys.argv[3])
 tp = int(sys.argv[4])
 print(math.ceil(cache + (3.0 * ratio * tp if hicache else 0.0)))
-' "$DSV41_CACHE_GIB" "${DSV41_HICACHE:-1}" "${DSV41_HICACHE_RATIO:-2}" "${SGLANG_TP:-$n_gpus}")"
+' "$DSV41_CACHE_GIB" "${DSV41_HICACHE:-$default_hicache}" "${DSV41_HICACHE_RATIO:-2}" "${SGLANG_TP:-$n_gpus}")"
 args+=(--host-extra-gb "$extra_gib")
 # SGLANG_HOST=0.0.0.0 serves other machines too; then set SGLANG_API_KEY, which every request must carry
 # YUZURI_WITHOUT=<features>: a launch without some of Yuzuri's features (docs/features.md measures each this way)

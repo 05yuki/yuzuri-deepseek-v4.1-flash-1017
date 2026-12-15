@@ -111,22 +111,34 @@ export SGLANG_MXFP4_MOE_FP32="${SGLANG_MXFP4_MOE_FP32:-1}"
 # more RAM for cached experts by defaulting to 4 GiB Engram cache and no duplicate HiCache
 # (Yuzuri's host KV already holds the full 1M context in host RAM). Explicit env vars still override.
 avail_ram_gib="$("$python" -c '
-import os, re
+import ctypes, os, re
 nodes = None
 try:
-    for ln in open("/proc/self/status"):
-        if ln.startswith("Mems_allowed_list:"):
-            s = ln.split(":", 1)[1].strip()
-            nodes = set()
-            for part in s.split(","):
-                if "-" in part:
-                    a, b = part.split("-", 1)
-                    nodes.update(range(int(a), int(b) + 1))
-                elif part:
-                    nodes.add(int(part))
-            break
-except OSError:
-    pass
+    libc = ctypes.CDLL(None, use_errno=True)
+    mode = ctypes.c_int(0)
+    mask = (ctypes.c_ulong * 16)()
+    nr = {"x86_64": 239, "aarch64": 236}.get(os.uname().machine)
+    if nr and libc.syscall(nr, ctypes.byref(mode), mask, ctypes.c_ulong(16 * 8 * ctypes.sizeof(ctypes.c_ulong)),
+                           ctypes.c_void_p(0), ctypes.c_ulong(0)) == 0 and mode.value == 2:
+        bits = 8 * ctypes.sizeof(ctypes.c_ulong)
+        nodes = {i * bits + b for i, w in enumerate(mask) for b in range(bits) if w >> b & 1}
+except Exception:
+    nodes = None
+if not nodes:
+    try:
+        for ln in open("/proc/self/status"):
+            if ln.startswith("Mems_allowed_list:"):
+                s = ln.split(":", 1)[1].strip()
+                nodes = set()
+                for part in s.split(","):
+                    if "-" in part:
+                        a, b = part.split("-", 1)
+                        nodes.update(range(int(a), int(b) + 1))
+                    elif part:
+                        nodes.add(int(part))
+                break
+    except OSError:
+        pass
 total_kb = 0
 if nodes:
     for n in sorted(nodes):

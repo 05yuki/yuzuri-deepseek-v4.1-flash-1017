@@ -79,7 +79,7 @@ The [December 5 reports](../README.md#results) used the following versions.
 
 ## Host settings
 
-These optional settings affect the entire host and require root privileges. Review them against your host’s memory configuration before applying them.
+These optional settings affect the entire host and require root privileges. None of them is required to start the server, and a GGUF pack needs none of them. For the MXFP4 checkpoint, review them against your host's memory configuration before applying them:
 
 - `echo advise > /sys/kernel/mm/transparent_hugepage/shmem_enabled`.
   The expert arenas want 2 MB pages.
@@ -88,3 +88,15 @@ These optional settings affect the entire host and require root privileges. Revi
   Without it, the CUDA JIT can hit a node-local OOM while the experts fill the nodes.
 - Swap off.
   With swap on, pressure on one NUMA node can push the server's memory to swap while the other node still has room.
+
+## In a container
+
+Apply any host settings above on the host. When running in Docker with the NVIDIA Container Toolkit (for example on an Ubuntu 24.04 or 26.04 base image):
+
+```bash
+docker run --gpus all --network host --shm-size 32g --ulimit memlock=-1 --cap-add SYS_NICE ...
+```
+
+- `--cap-add SYS_NICE` is required: Docker's default seccomp profile refuses NUMA memory-policy calls such as `set_mempolicy` without it.
+- `--shm-size 32g` and `--ulimit memlock=-1` give the shared-memory expert arenas and pinned host buffers room to map.
+- With a [prebuilt archive](setup.md#prebuilt-pieces), the image only needs `git`, `curl`, `ca-certificates`, `gcc`/`g++`, `libnuma1`, `libgomp1`, and `uv` (or Python 3.12).

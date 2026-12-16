@@ -63,14 +63,19 @@ The December 5 reports do not record these runs or their exact software revision
 
 ## Requirements
 
+| RAM | checkpoint | where to start |
+|---|---|---|
+| 512 GB | MXFP4 checkpoint (476 GiB) | [Quick start](#quick-start) |
+| 256 GB on one socket | MXFP4 checkpoint, with an expert cache | [the 251 GiB test](docs/requirements.md#with-256-gb) |
+| 64 to 128 GB (or 256 GB, smaller footprint) | a GGUF pack (e.g. IQ2_XXS) | [GGUF packs](docs/gguf.md) |
+
 - **GPU:** One or two 16 GB NVIDIA GPUs. The results above use SM120. The [SM89 fallback](docs/sm89.md) is untested with this recipe.
-- **CPU and RAM:** The CPU must support x86-64 and AVX2. We recommend 512 GB of host RAM.
-  See [the 251 GiB test](docs/requirements.md#with-256-gb) for the effects of reading experts from disk.
-- **Storage:** Allow 476 GiB on NVMe for the checkpoint alone. Reserve additional space for dependencies, builds and caches.
+- **CPU and RAM:** The CPU must support x86-64 and AVX2. We recommend 512 GB of host RAM for the MXFP4 checkpoint; see [the 251 GiB test](docs/requirements.md#with-256-gb) for reading experts from disk, or [docs/gguf.md](docs/gguf.md) for serving a GGUF pack.
+- **Storage:** Allow 476 GiB on NVMe for the MXFP4 checkpoint alone. Reserve additional space for dependencies, builds and caches.
 - **Software:** Linux, an NVIDIA driver compatible with CUDA 13, Bash 4.4+, Git, gcc/g++ and either `uv` or Python 3.12.
   The default source build also needs the libnuma and hwloc development headers.
 
-See [software requirements](docs/requirements.md#software) and [optional host settings](docs/requirements.md#host-settings) before installation.
+See [software requirements](docs/requirements.md#software), [optional host settings](docs/requirements.md#host-settings), and [running in a container](docs/requirements.md#in-a-container) before installation.
 
 ## Quick start
 
@@ -146,8 +151,10 @@ See [scheduling and memory use](docs/serving.md#concurrent-requests).
 
 ## Limitations
 
-- The [reported results](#results) cover one request at a time.
+- The [reported results](#results) cover one request at a time on 2 × EPYC 7452 (Zen 2) and RTX 5070 Ti (SM120).
 - The one-socket result comes from a dual-socket host with a NUMA restriction.
+- Untested with this repository: SM89 (Ada, [docs/sm89.md](docs/sm89.md)), SM90 / SM100 (H100 / B200), and three or more GPUs. AVX-512 CPUs run the AVX2 expert kernels.
+- Unsupported: NVIDIA GPUs older than SM89 (RTX 30, A100) and AMD GPUs (`kv-vmm` and `kt-kernel` require CUDA). With `SGLANG_MXFP4_MOE_FP32=0`, the MXFP4 Marlin path also requires SM90 or SM120.
 - Tool namespaces have [known limitations](docs/model.md#encoding-encoding).
 
 ## Documents

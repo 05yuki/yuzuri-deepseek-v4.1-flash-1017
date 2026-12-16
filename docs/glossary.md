@@ -37,7 +37,7 @@ The lends take only its free pages, so it never shrinks to gain speed.
 **Engram.** V4.1's n-gram memory tables, about 200 GB.
 They are read straight from the checkpoint on disk, a few rows a token.
 
-**Engram row cache.** 8 GiB of RAM that keeps the engram rows already read.
+**Engram row cache.** RAM cache that keeps the engram rows already read (8 GiB by default, or 4 GiB below 320 GiB of usable RAM via `DSV41_CACHE_GIB`).
 
 **Prefix cache.** SGLang's radix cache: a prompt that starts like an earlier one reads that part from the cache.
 

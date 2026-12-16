@@ -66,7 +66,7 @@ Yuzuri reads the checkpoint and the machine and plans the launch (`third_party/y
 - One tensor-parallel rank per visible GPU.
 - One CPU expert pool per NUMA node, on every physical core.
 - The hot experts, the KV pool and the prefill chunk.
-- The prefix cache with its copy in host memory.
+- The prefix cache, with a copy in host memory when usable RAM is at least 320 GiB (GPU-only below 320 GiB so more RAM stays free for the expert cache).
 - One active request by default. See [concurrent requests](serving.md#concurrent-requests).
 - FlashInfer autotune off, so outputs reproduce across launches.
 - Under `numactl -N <node> -m <node>` the plan is for that node alone: its cores, and an expert cache in its free memory for the experts that do not fit.
@@ -101,9 +101,9 @@ The [December 5 two-GPU run](../reports/2026-12-05-two-gpus.md) took 298 s to st
 | `SGLANG_MAX_RUNNING_REQUESTS` | 1 | Maximum active requests. Ready requests can share a decode batch. See [scheduling](serving.md#concurrent-requests). |
 | `SGLANG_SERVED_NAME` | | The model name the API reports. |
 | `SGLANG_EXTRA_ARGS` | | More arguments for the SGLang server. |
-| `DSV41_HICACHE` | 1 | 0 keeps the prefix cache on the GPU only. |
+| `DSV41_HICACHE` | `1` (≥ 320 GiB RAM) / `0` (< 320 GiB) | `1` enables the host-memory prefix cache (HiCache); `0` keeps the prefix cache on the GPU only. |
 | `DSV41_HICACHE_RATIO` | 2 | The host copy's size, in GPU pools. |
 | `DSV41_ENGRAM_DIR` | `state/engram-<model>` | Where the engram manifest is. |
-| `DSV41_CACHE_GIB` | 8 | The RAM cache of engram rows. |
+| `DSV41_CACHE_GIB` | `8` (≥ 320 GiB RAM) / `4` (< 320 GiB) | The RAM cache of engram rows. |
 
-The switches of the model patches are in [patches.md](patches.md).
+The switches of the model patches are in [patches.md](patches.md). For Yuzuri's own runtime environment variables, see [Yuzuri's `docs/env.md`](https://github.com/05yuki/yuzuri/blob/main/docs/env.md).

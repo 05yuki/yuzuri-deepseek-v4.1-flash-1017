@@ -29,14 +29,15 @@ They do not predict throughput or per-stream latency at higher limits.
 
 ## The prefix cache
 
-The prefix cache is on, with a copy in host memory (SGLang's HiCache).
+The prefix cache is on, with a copy in host memory (SGLang's HiCache) when usable RAM is at least 320 GiB.
 
 - A prompt that starts like an earlier one reads that part from the cache.
 - In the [two-GPU test](../reports/2026-12-05-two-gpus.md), the first 35,000-token request took 11.2 s.
   Repeating it took 2.0 s and reused 34,816 tokens.
 - A prefix the GPU has given up is loaded back from host memory instead of computed again.
 - The host copy is twice the GPU pool (`DSV41_HICACHE_RATIO`).
-- `DSV41_HICACHE=0` keeps the cache on the GPU only.
+- Below 320 GiB of usable RAM (such as a 256 GiB single-socket host or `numactl -m 0`), `serve.sh` defaults `DSV41_HICACHE=0` so more RAM stays free for the MXFP4 expert cache.
+- Set `DSV41_HICACHE=0` to force GPU-only, or `DSV41_HICACHE=1` to force HiCache on.
 
 ## Sampling
 

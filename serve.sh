@@ -86,7 +86,7 @@ fi
 source "$here/tools/o-fp8-qdq-block.sh"
 # V4.1 keeps its KV in its own formats (02-v41-kv-layout): the window KV as all 512 values in FP8 blocks of
 # 32, the RoPE part too, and the compressed KV in FP4 blocks of 16. SGLang reads them on SM100 and, with
-# 03-sm89-attention, on SM120 / SM121; other GPUs keep the V4 layout
+# 02-v41-kv-layout, on SM120 / SM121; other GPUs keep the V4 layout
 if [[ -z "${SGLANG_DSV4_KV_LAYOUT:-}" ]] && [[ "${cap%%.*}" == 10 || "${cap%%.*}" == 12 ]]; then
   export SGLANG_DSV4_KV_LAYOUT=v41
 fi

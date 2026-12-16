@@ -11,21 +11,21 @@ The December 5, 2026 reports cover one request at a time on two EPYC 7452 CPUs, 
 The checkpoint was on a WD Blue SN5100 2 TB NVMe drive.
 
 **Measured versions:** recipe `092f175`, SGLang `ab8a0456` and Yuzuri `dfeacb8-dirty` (local changes).
-The current recipe pins Yuzuri `7b37af9`.
+The current recipe pins Yuzuri `d8a5b3d`.
 See [software versions](docs/requirements.md#software) and the individual reports below.
 
 | Metric | [2 GPUs, both sockets](reports/2026-12-05-two-gpus.md) | [1 GPU, both sockets](reports/2026-12-05-one-gpu.md) | [1 GPU, one socket](reports/2026-12-05-one-socket.md) |
 |---|---:|---:|---:|
 | Japanese prose decode (median of four prompts) | 59.0 tok/s | 41.1 tok/s | 24.5 tok/s |
 | 35K prefill | 10.7 s (3,272 tok/s) | 23.3 s (1,499 tok/s) | 32.8 s (1,066 tok/s) |
-
-**DeepSeek-V4.1-Flash-1214 (drop-in):** `1214` shares byte-identical `config.json`, `inference/model.py`, `inference/kernel.py`, and `tokenizer_config.json` with `1017` and runs unchanged with `MODEL=/path/to/DeepSeek-V4.1-Flash-1214 ./serve.sh`. Verified live on 2× RTX 5070 Ti (2026-12-14, local Yuzuri build): 4-prompt Japanese prose decode median **56.8 tok/s** (warm **60.0–65.1 tok/s**), 40K prefill **11.5 s (3,492 tok/s)**, and parallel tool calling (2 concurrent calls in one turn).
 | Prefix cache test, first request | 11.2 s | 23.4 s | 32.5 s |
 | Prefix cache test, repeated request | 2.0 s | 2.1 s | 6.0 s |
 | Startup after initial compilation | 298 s | 355 s | 1,032 s |
 | Hot expert slots at first lend | 906 | 241 | 251 |
 | NLL, served | 0.7149 | 0.7206 | 0.7183 |
 | NLL, served minus reference | -0.0037 (SE 0.0042) | +0.0021 (SE 0.0038) | -0.0002 (SE 0.0040) |
+
+**DeepSeek-V4.1-Flash-1214 (drop-in):** `1214` shares byte-identical `config.json`, `inference/model.py`, `inference/kernel.py`, and `tokenizer_config.json` with `1017` and runs unchanged with `MODEL=/path/to/DeepSeek-V4.1-Flash-1214 ./serve.sh`. Verified live on 2× RTX 5070 Ti (2026-12-14, local Yuzuri build): 4-prompt Japanese prose decode median **56.8 tok/s** (warm **60.0–65.1 tok/s**), 40K prefill **11.5 s (3,492 tok/s)**, and parallel tool calling (2 concurrent calls in one turn).
 
 - The 35K prefill row uses the second of two distinct random prompts.
 - The separate prefix cache test repeats one 35,000-token prompt. Each configuration reused 34,816 tokens.
@@ -118,7 +118,7 @@ It uses free KV pages to cache frequently selected experts on the GPUs.
 ### Prefill and the drive
 
 The engram adapter reads rows directly from the checkpoint, avoiding a separate copy of the approximately 200 GB of tables.
-It sorts and deduplicates 4 KiB reads and prefetches upcoming rows into an 8 GiB RAM cache.
+It sorts and deduplicates 4 KiB reads and prefetches upcoming rows into a RAM cache (8 GiB by default, or 4 GiB below 320 GiB of usable RAM via `DSV41_CACHE_GIB`).
 A row can require a disk read during prefetch and still be a cache hit when the model requests it.
 
 A 35,000-token prompt containing one repeated token took 8.9 s on two GPUs and 17.7 s on one.
@@ -131,7 +131,7 @@ Only one drive was tested. See [storage observations](docs/requirements.md#disk)
 |---|---|
 | SGLang | main at `ab8a0456`, with `patches/sglang-v41/` (six patches) |
 | kt-kernel | KTransformers `ca198c5`, with `patches/kt-*.patch` |
-| Yuzuri | `7b37af9` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched by `setup.sh` |
+| Yuzuri | `d8a5b3d` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched by `setup.sh` |
 | engram row store | `engram-adapter/`, built by `setup.sh` |
 
 The [six SGLang patches](docs/patches.md) cover attention, KV layouts, engram prefetch, FP8 projections and GGUF loading.

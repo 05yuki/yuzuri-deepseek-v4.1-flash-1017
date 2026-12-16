@@ -21,6 +21,16 @@ jobs:
           echo "KT_COMMIT=$(sed -n 's/^KT_COMMIT=\([0-9a-f]*\).*/\1/p' setup.sh)" >> "$GITHUB_ENV"
           echo "YUZURI_COMMIT=$(sed -n 's/^YUZURI_COMMIT=\([0-9a-f]*\).*/\1/p' setup.sh)" >> "$GITHUB_ENV"
 
+      - name: docs match setup.sh pins
+        run: |
+          sgl_short="${SGLANG_COMMIT:0:8}"
+          kt_short="${KT_COMMIT:0:7}"
+          yz_short="${YUZURI_COMMIT:0:7}"
+          grep -Fq "The current recipe pins Yuzuri \`$yz_short\`." README.md
+          grep -Fq "| Yuzuri | \`$yz_short\` of" README.md
+          grep -Fq "| SGLang | main at \`$sgl_short\`" README.md
+          grep -Fq "| kt-kernel | KTransformers \`$kt_short\`" README.md
+
       - name: sglang with the model patches
         run: |
           git init -q sglang && cd sglang

@@ -1,0 +1,149 @@
+--- a/kt-kernel/operators/llamafile/moe.hpp
++++ b/kt-kernel/operators/llamafile/moe.hpp
+@@ -797,6 +797,11 @@
+     // IQ4_LUT3S/3X/2S at load (kt-kernel-iq4lut.py); the pools are sized for that type
+     kernel_gate_type_ = repack_target((ggml_type)config.gate_type);
+     kernel_up_type_ = repack_target((ggml_type)config.up_type);
++    if (iq1m_repack_on() && !(zerocopy_requested() && kt_expert_cache().on())) {
++      if ((ggml_type)config.gate_type == GGML_TYPE_IQ1_M) kt_local_rep_ |= 1;
++      if ((ggml_type)config.up_type == GGML_TYPE_IQ1_M) kt_local_rep_ |= 2;
++      if ((ggml_type)config.down_type == GGML_TYPE_IQ1_M) kt_local_rep_ |= 4;
++    }
+     // KT_GGUF_ZEROCOPY=1: no arenas yet; load_weights points at the file mapping where the layouts agree
+     if (!zerocopy_requested()) alloc_arenas();
+   }
+@@ -811,6 +816,11 @@
+   }
+   ggml_type kernel_gate_type_ = GGML_TYPE_COUNT;
+   ggml_type kernel_up_type_ = GGML_TYPE_COUNT;
++  static bool iq1m_repack_on() {
++    static const bool on = getenv("KT_IQ_REPACK") == nullptr || getenv("KT_IQ_REPACK")[0] != '0';
++    return on;
++  }
++  uint8_t kt_local_rep_ = 0;  // bit t set when RAM-resident arena t is repacked with kt_iq1mt
+ 
+   static bool zerocopy_requested() {
+     static const bool on = getenv("KT_GGUF_ZEROCOPY") != nullptr && getenv("KT_GGUF_ZEROCOPY")[0] == '1';
+@@ -824,23 +834,30 @@
+   size_t kt_bytes(int type, size_t rows, size_t cols) const {
+     return rows * cols * ggml_type_size((ggml_type)type) / ggml_blck_size((ggml_type)type);
+   }
++  size_t kt_local_bytes(int t, int type, size_t rows, size_t cols) const {
++    return ((kt_local_rep_ >> t) & 1) ? rows * (cols / kt_iq1mt::QK) * kt_iq1mt::T_BLOCK
++                                      : kt_bytes(type, rows, cols);
++  }
+   uint8_t* kt_gate_base(int64_t e) const {
+     return kt_cache_on_ ? kt_gate_ptr_[e]
+-                        : m_local_gate_proj_ + (size_t)e * kt_bytes(config_.gate_type, config_.intermediate_size, config_.hidden_size);
++                        : m_local_gate_proj_ + (size_t)e * kt_local_bytes(0, config_.gate_type, config_.intermediate_size, config_.hidden_size);
+   }
+   uint8_t* kt_up_base(int64_t e) const {
+     return kt_cache_on_ ? kt_up_ptr_[e]
+-                        : m_local_up_proj_ + (size_t)e * kt_bytes(config_.up_type, config_.intermediate_size, config_.hidden_size);
++                        : m_local_up_proj_ + (size_t)e * kt_local_bytes(1, config_.up_type, config_.intermediate_size, config_.hidden_size);
+   }
+   uint8_t* kt_down_base_off(int64_t elem_off) const {
+     const int64_t per = (int64_t)config_.hidden_size * config_.intermediate_size;
+     const int64_t e = elem_off / per;
+     return kt_cache_on_ ? kt_down_ptr_[e]
+-                        : m_local_down_proj_ + (size_t)e * kt_bytes(config_.down_type, config_.hidden_size, config_.intermediate_size);
++                        : m_local_down_proj_ + (size_t)e * kt_local_bytes(2, config_.down_type, config_.hidden_size, config_.intermediate_size);
+   }
+-  // bit t of kt_rep_[e]: the cache holds expert e's tensor t repacked (kt_iq1mt)
++  // bit t of kt_rep_[e]: the cache holds expert e's tensor t repacked (kt_iq1mt);
++  // in RAM-resident mode kt_local_rep_ holds the same bitmask for all experts
+   std::vector<uint8_t> kt_rep_;
+-  bool kt_rep(int64_t e, int t) const { return kt_cache_on_ && !kt_rep_.empty() && ((kt_rep_[e] >> t) & 1); }
++  bool kt_rep(int64_t e, int t) const {
++    return kt_cache_on_ ? (!kt_rep_.empty() && ((kt_rep_[e] >> t) & 1)) : (((kt_local_rep_ >> t) & 1) != 0);
++  }
+   int kt_type(int t) const { return t == 0 ? config_.gate_type : t == 1 ? config_.up_type : config_.down_type; }
+   size_t kt_cols(int t) const { return t == 2 ? config_.intermediate_size : config_.hidden_size; }
+   // rows [r0, ...) of tensor t (0 gate, 1 up, 2 down) of expert e
+@@ -1028,10 +1045,15 @@
+   }
+   void alloc_arenas() {
+     auto size = 1ll * config_.expert_num * config_.intermediate_size * config_.hidden_size;
+-    m_local_up_proj_ = alloc_weights(size * ggml_type_size(kernel_up_type_) / ggml_blck_size(kernel_up_type_));
+-    m_local_gate_proj_ = alloc_weights(size * ggml_type_size(kernel_gate_type_) / ggml_blck_size(kernel_gate_type_));
+-    m_local_down_proj_ = alloc_weights(size * ggml_type_size((ggml_type)config_.down_type) /
+-                                       ggml_blck_size((ggml_type)config_.down_type));
++    size_t up_b = (kt_local_rep_ & 2) ? (size_t)(size / kt_iq1mt::QK) * kt_iq1mt::T_BLOCK
++                                      : (size_t)size * ggml_type_size(kernel_up_type_) / ggml_blck_size(kernel_up_type_);
++    size_t gate_b = (kt_local_rep_ & 1) ? (size_t)(size / kt_iq1mt::QK) * kt_iq1mt::T_BLOCK
++                                        : (size_t)size * ggml_type_size(kernel_gate_type_) / ggml_blck_size(kernel_gate_type_);
++    size_t down_b = (kt_local_rep_ & 4) ? (size_t)(size / kt_iq1mt::QK) * kt_iq1mt::T_BLOCK
++                                        : (size_t)size * ggml_type_size((ggml_type)config_.down_type) / ggml_blck_size((ggml_type)config_.down_type);
++    m_local_up_proj_ = alloc_weights(up_b);
++    m_local_gate_proj_ = alloc_weights(gate_b);
++    m_local_down_proj_ = alloc_weights(down_b);
+   }
+ 
+   static uint8_t* alloc_weights(size_t bytes) {
+@@ -1096,6 +1118,7 @@
+       bool identity = true;
+       for (int i = 0; p2l && i < config.expert_num; ++i) identity = identity && p2l[i] == (uint64_t)i;
+       if (complete_intermediate_size == config.intermediate_size && offset == 0 && identity &&
++          kt_local_rep_ == 0 &&
+           kernel_gate_type_ == (ggml_type)config.gate_type && kernel_up_type_ == (ggml_type)config.up_type) {
+         // the arena layout is the file's: [expert][row][row bytes] for gate / up, [expert][hidden][row bytes]
+         // for down; compute from the mapping (the GGUF loader keeps it open)
+@@ -1116,13 +1139,17 @@
+       alloc_arenas();
+     }
+     const int64_t gu_elems = (int64_t)config.intermediate_size * config.hidden_size;
+-    const size_t local_gate_bytes = gu_elems * ggml_type_size(kernel_gate_type_) / ggml_blck_size(kernel_gate_type_);
+-    const size_t local_up_bytes = gu_elems * ggml_type_size(kernel_up_type_) / ggml_blck_size(kernel_up_type_);
++    const size_t local_gate_bytes = (kt_local_rep_ & 1) ? (size_t)(gu_elems / kt_iq1mt::QK) * kt_iq1mt::T_BLOCK
++                                                        : gu_elems * ggml_type_size(kernel_gate_type_) / ggml_blck_size(kernel_gate_type_);
++    const size_t local_up_bytes = (kt_local_rep_ & 2) ? (size_t)(gu_elems / kt_iq1mt::QK) * kt_iq1mt::T_BLOCK
++                                                      : gu_elems * ggml_type_size(kernel_up_type_) / ggml_blck_size(kernel_up_type_);
+     const size_t down_row_bytes = (size_t)config.intermediate_size * ggml_type_size((ggml_type)config.down_type) /
+                                   ggml_blck_size((ggml_type)config.down_type);
++    const size_t down_dst_row_bytes = (kt_local_rep_ & 4) ? (size_t)(config.intermediate_size / kt_iq1mt::QK) * kt_iq1mt::T_BLOCK
++                                                          : down_row_bytes;
+     const size_t down_src_row_bytes = (size_t)complete_intermediate_size * ggml_type_size((ggml_type)config.down_type) /
+                                       ggml_blck_size((ggml_type)config.down_type);
+-    const size_t local_down_bytes = down_row_bytes * config.hidden_size;
++    const size_t local_down_bytes = down_dst_row_bytes * config.hidden_size;
+     auto pool = config_.pool->get_subpool(tp_part_idx);
+     pool->do_work_stealing_job(config.expert_num, nullptr, [&](int i) {
+       const uint64_t lid = p2l ? p2l[i] : (uint64_t)i;
+@@ -1138,20 +1165,33 @@
+       uint8_t* down_proj = (uint8_t*)config.down_proj + lid * down_expert_bytes +
+                            offset * ggml_type_size((ggml_type)config.down_type) /
+                                ggml_blck_size((ggml_type)config.down_type);
+-      if (kernel_gate_type_ != (ggml_type)config.gate_type) {
++      if (kt_local_rep_ & 1) {
++        kt_iq1mt::repack_rows(gate_proj, local_gate_proj, (size_t)config.intermediate_size,
++                              (int)(config.hidden_size / kt_iq1mt::QK));
++      } else if (kernel_gate_type_ != (ggml_type)config.gate_type) {
+         kt_repack_to_iq4_lut(gate_proj, (ggml_type)config.gate_type, (block_iq4_lut*)local_gate_proj, gu_elems);
+       } else {
+         memcpy(local_gate_proj, gate_proj,
+                gu_elems * ggml_type_size((ggml_type)config.gate_type) / ggml_blck_size((ggml_type)config.gate_type));
+       }
+-      if (kernel_up_type_ != (ggml_type)config.up_type) {
++      if (kt_local_rep_ & 2) {
++        kt_iq1mt::repack_rows(up_proj, local_up_proj, (size_t)config.intermediate_size,
++                              (int)(config.hidden_size / kt_iq1mt::QK));
++      } else if (kernel_up_type_ != (ggml_type)config.up_type) {
+         kt_repack_to_iq4_lut(up_proj, (ggml_type)config.up_type, (block_iq4_lut*)local_up_proj, gu_elems);
+       } else {
+         memcpy(local_up_proj, up_proj,
+                gu_elems * ggml_type_size((ggml_type)config.up_type) / ggml_blck_size((ggml_type)config.up_type));
+       }
+-      for (int j = 0; j < config.hidden_size; ++j) {
+-        memcpy(local_down_proj + j * down_row_bytes, down_proj + j * down_src_row_bytes, down_row_bytes);
++      if (kt_local_rep_ & 4) {
++        const int dnb = (int)(config.intermediate_size / kt_iq1mt::QK);
++        for (int j = 0; j < config.hidden_size; ++j) {
++          kt_iq1mt::repack_rows(down_proj + j * down_src_row_bytes, local_down_proj + j * down_dst_row_bytes, 1, dnb);
++        }
++      } else {
++        for (int j = 0; j < config.hidden_size; ++j) {
++          memcpy(local_down_proj + j * down_row_bytes, down_proj + j * down_src_row_bytes, down_row_bytes);
++        }
+       }
+     }, nullptr);
+     // from here on every size and kernel lookup sees the repacked types

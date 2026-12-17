@@ -1,0 +1,96 @@
+--- a/third_party/llamafile/iqk_mul_mat.inc
++++ b/third_party/llamafile/iqk_mul_mat.inc
+@@ -3332,6 +3332,64 @@
+     }
+ }
+ 
++// MXFP4 (ggml type 39): 32-wide blocks with a 1-byte E8M0 scale and 16 nibble-packed E2M1 weights.
++// Uses Sum4_Q8 (32-bit partial sums) with Q8_0 activations, matching ggml_vec_dot_mxfp4_q8_0.
++struct ScaleHelperMXFP4 {
++    static inline float e8m0_to_fp32_half(uint8_t x) {
++        uint32_t bits = (x < 2) ? (0x00200000u << x) : ((uint32_t)(x - 1) << 23);
++        float r;
++        std::memcpy(&r, &bits, sizeof(r));
++        return r;
++    }
++    template <typename Q>
++    inline __m128 prepare4(const Q * y) const {
++        float s[4];
++        for (int j = 0; j < 4; ++j) s[j] = e8m0_to_fp32_half(y[j].e);
++        return _mm_loadu_ps(s);
++    }
++    template <typename Q>
++    inline __m128 prepare4(__m128 other_scales, const Q * y) const {
++        return _mm_mul_ps(other_scales, prepare4<Q>(y));
++    }
++    template <typename Q> inline float prepare1(const Q * y) const { return e8m0_to_fp32_half(y->e); }
++    template <typename Q> inline float prepare1(float d, const Q * y) const { return d * prepare1(y); }
++};
++
++static inline __m256i load_mxfp4_values_signed() {
++    static const int8_t kvalues[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
++    auto v128 = _mm_loadu_si128((const __m128i *)kvalues);
++    return MM256_SET1_M128I(v128);
++}
++
++struct MXFP4_Dequantizer {
++    Dequantizer4bit b4;
++    const __m256i values = load_mxfp4_values_signed();
++    inline __m256i dequant(const block_mxfp4 * x) const {
++        return _mm256_shuffle_epi8(values, b4.dequant(x->qs));
++    }
++};
++
++struct MXFP4_Unpacker final : public Q_Unpacker<block_mxfp4, ScaleHelperMXFP4, MXFP4_Dequantizer> {
++    MXFP4_Unpacker(const void * vx, size_t bx) : Q_Unpacker(vx, bx) {}
++    inline static int block_size() { return QK_MXFP4; }
++};
++
++template <int nrc_y>
++void mul_mat_mxfp4_q8_0_T(int n, const void * vx, size_t bx, const DataInfo& info, int nrc_x) {
++    assert(n%MXFP4_Unpacker::block_size() == 0);
++    Q8<nrc_y, block_q8_0> q8(info);
++    int nb = n/MXFP4_Unpacker::block_size();
++    if (nb%4 == 0) {
++        mul_mat_qX_q8_Helper<MXFP4_Unpacker, Sum4_Q8, AccumType0<nrc_y, true>, ScaleHelperQ_0, block_q8_0, nrc_y>(
++                nb, vx, bx, info, q8.y, nrc_x
++        );
++    } else {
++        mul_mat_qX_q8_Helper<MXFP4_Unpacker, Sum4_Q8, AccumType0<nrc_y, false>, ScaleHelperQ_0, block_q8_0, nrc_y>(
++                nb, vx, bx, info, q8.y, nrc_x
++        );
++    }
++}
++
+ // Q2_0 (ggml type 42): 64 weights per block, one fp16 scale, 2-bit codes
+ // 00/01/10/11 = -1/0/+1/+2 stored element-major (element j in byte j/4, bits
+ // 2*(j%4)). One block pairs with two Q8_0 activation blocks. The codes are
+@@ -3578,6 +3636,16 @@
+             m.funcs[6] = mul_mat_iq4_nl_q8_0_T<7>;
+             m.funcs[7] = mul_mat_iq4_nl_q8_0_T<8>;
+         }
++        else if constexpr (std::is_same_v<Dequantizer, MXFP4_Unpacker>) {
++            m.funcs[0] = mul_mat_mxfp4_q8_0_T<1>;
++            m.funcs[1] = mul_mat_mxfp4_q8_0_T<2>;
++            m.funcs[2] = mul_mat_mxfp4_q8_0_T<3>;
++            m.funcs[3] = mul_mat_mxfp4_q8_0_T<4>;
++            m.funcs[4] = mul_mat_mxfp4_q8_0_T<5>;
++            m.funcs[5] = mul_mat_mxfp4_q8_0_T<6>;
++            m.funcs[6] = mul_mat_mxfp4_q8_0_T<7>;
++            m.funcs[7] = mul_mat_mxfp4_q8_0_T<8>;
++        }
+ #ifndef HAVE_FANCY_SIMD
+         else if constexpr (is_iq4lut_v<Dequantizer>) {
+             m.funcs[0] = mul_mat_iq4lut_q8_K<Dequantizer, 1>;
+@@ -4049,6 +4117,11 @@
+             MulMat::set_functions<IQ4_NL_Unpacker>(mm);
+             expected_typeB = GGML_TYPE_Q8_0;
+             break;
++        case GGML_TYPE_MXFP4:
++            assert (ne00 % QK_MXFP4 == 0);
++            MulMat::set_functions<MXFP4_Unpacker>(mm);
++            expected_typeB = GGML_TYPE_Q8_0;
++            break;
+         case GGML_TYPE_Q2_0:
+             assert (ne00 % QK2_0 == 0);
+             MulMat::set_functions<Q2_0_Kernel>(mm);

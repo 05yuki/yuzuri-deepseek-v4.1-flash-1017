@@ -43,6 +43,9 @@ adapter_dir="$here/engram-adapter"
 yuzuri="$here/third_party/yuzuri"
 engram_dir="${DSV41_ENGRAM_DIR:-$engram_default}"
 port="${SGLANG_PORT:-8080}"
+# SGLang's shm_broadcast reads SGLANG_PORT as its ZMQ bind min_port; unset it so an
+# exported SGLANG_PORT cannot collide with Uvicorn's HTTP port.
+unset SGLANG_PORT
 log_dir="$here/logs/$name"
 [[ -x "$python" ]] || { echo "run ./setup.sh first (.venv missing)" >&2; exit 3; }
 [[ -f "$here/third_party/sglang/.yuzuri-1017-patched" ]] || { echo "run ./setup.sh first (patched SGLang missing)" >&2; exit 3; }
@@ -158,13 +161,35 @@ if not total_kb:
                 break
     except OSError:
         pass
+try:
+    cg_rel = ""
+    for ln in open("/proc/self/cgroup"):
+        parts = ln.strip().split(":", 2)
+        if len(parts) == 3 and parts[0] == "0":
+            cg_rel = parts[2].lstrip("/")
+            break
+    cur = os.path.join("/sys/fs/cgroup", cg_rel)
+    while True:
+        mf = os.path.join(cur, "memory.max")
+        if os.path.exists(mf):
+            raw = open(mf).read().strip()
+            if raw.isdigit():
+                cg_kb = int(raw) // 1024
+                if not total_kb or cg_kb < total_kb:
+                    total_kb = cg_kb
+        if cur in ("/sys/fs/cgroup", "/"):
+            break
+        cur = os.path.dirname(cur)
+except OSError:
+    pass
 print(total_kb // (1024 * 1024))
 ' 2>/dev/null || echo 512)"
+default_cache_gib=$(( avail_ram_gib > 0 ? avail_ram_gib / 64 : 8 ))
+(( default_cache_gib < 1 )) && default_cache_gib=1
+(( default_cache_gib > 8 )) && default_cache_gib=8
 if (( avail_ram_gib > 0 && avail_ram_gib < 320 )); then
-  default_cache_gib=4
   default_hicache=0
 else
-  default_cache_gib=8
   default_hicache=1
 fi
 export DSV41_ENGRAM_DIR="$engram_dir"
@@ -203,7 +228,7 @@ ratio = float(sys.argv[3])
 tp = int(sys.argv[4])
 print(math.ceil(cache + (3.0 * ratio * tp if hicache else 0.0)))
 ' "$DSV41_CACHE_GIB" "${DSV41_HICACHE:-$default_hicache}" "${DSV41_HICACHE_RATIO:-2}" "${SGLANG_TP:-$n_gpus}")"
-args+=(--host-extra-gb "$extra_gib")
+args+=(--host-extra-gb "$extra_gib" --table-in-file)
 # SGLANG_HOST=0.0.0.0 serves other machines too; then set SGLANG_API_KEY, which every request must carry
 # YUZURI_WITHOUT=<features>: a launch without some of Yuzuri's features (docs/features.md measures each this way)
 [[ -n "${YUZURI_WITHOUT:-}" ]] && args+=(--without "$YUZURI_WITHOUT")

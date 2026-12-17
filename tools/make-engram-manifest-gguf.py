@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
 """An engram manifest for the V4.1 recipe's adapter from a llama.cpp "deepseek41" GGUF directory, either layout of
 the GSQ-RCO pack:
-- the earlier one (before 2026-10-27): each blk.<L>.engram_embd table (IQ4_NL, [256, rows] in ggml order) as layer L;
+- the earlier one (before 2026-10-27): each blk.<L>.engram_embd table ([256, rows] in ggml order) as layer L;
 - llama.cpp's (2026-10-27 and later): one per_layer_token_embd table holding the layers' rows one after another, the
   layers and their bucket counts in the first shard's metadata (deepseek41.ple.*).
-The rows are read in place from the GGUF file (row_bytes 144). A file seen under two names (the shard-6 link to the
+Accepts any GGML quantization type known to gguf.GGML_QUANT_SIZES whose block size divides 256.
+The rows are read in place from the GGUF file. A file seen under two names (the shard-6 link to the
 Engram file) counts once.
 usage: make-engram-manifest-gguf.py <gguf dir> <out dir>"""
 import glob, json, os, re, sys
 
-from gguf import GGUFReader
+from gguf import GGML_QUANT_SIZES, GGUFReader
 
-ROW_BYTES = 144  # IQ4_NL, 256 values a row
+
+def row_layout(tensor_type, dim=256):
+    if tensor_type not in GGML_QUANT_SIZES:
+        raise ValueError(f"unsupported GGUF Engram type: {tensor_type}")
+    block_size, type_size = GGML_QUANT_SIZES[tensor_type]
+    assert dim % block_size == 0, (tensor_type, dim, block_size)
+    blocks = dim // block_size
+    return blocks * type_size, blocks, block_size
 
 
 def field(r, key):
@@ -23,11 +31,13 @@ def field(r, key):
     return out if len(out) != 1 or key.endswith(("layers", "sizes", "offsets", "multipliers")) else out[0]
 
 
-def entry(path, offset, rows):
+def entry(path, offset, rows, tensor_type):
+    row_bytes, blocks, block_size = row_layout(tensor_type, 256)
     return {
-        "file": os.path.basename(path), "rows": rows, "dim": 256, "blocks": 8, "block_size": 32,
-        "weight_dtype": "IQ4_NL", "row_bytes": ROW_BYTES, "scale_dtype": None,
-        "weight_offset": int(offset), "scale_offset": 0, "weight_bytes": rows * ROW_BYTES, "scale_bytes": 0,
+        "file": os.path.basename(path), "rows": rows, "dim": 256, "blocks": blocks, "block_size": block_size,
+        "weight_dtype": tensor_type.name, "ggml_type": int(tensor_type),
+        "row_bytes": row_bytes, "scale_dtype": None,
+        "weight_offset": int(offset), "scale_offset": 0, "weight_bytes": rows * row_bytes, "scale_bytes": 0,
     }
 
 
@@ -52,16 +62,18 @@ for path, r in readers:
         if not m:
             continue
         dim, rows = (int(x) for x in t.shape.tolist())  # ggml order: [256, rows]
-        assert t.tensor_type.name == "IQ4_NL" and dim == 256, (t.name, t.tensor_type.name, dim)
-        assert t.n_bytes == rows * ROW_BYTES, (t.name, t.n_bytes, rows)
-        layers[m.group(1)] = entry(path, t.data_offset, rows)
+        assert dim == 256, (t.name, t.tensor_type.name, dim)
+        row_bytes = row_layout(t.tensor_type, dim)[0]
+        assert t.n_bytes == rows * row_bytes, (t.name, t.n_bytes, rows, row_bytes)
+        layers[m.group(1)] = entry(path, t.data_offset, rows, t.tensor_type)
 
 if not layers and table is not None:
     path, t = table
     assert ple is not None, f"{gguf_dir}: per_layer_token_embd without the first shard's deepseek41.ple metadata"
     dim, total = (int(x) for x in t.shape.tolist())
-    assert t.tensor_type.name == "IQ4_NL" and dim == 256 and t.n_bytes == total * ROW_BYTES, \
-        (t.tensor_type.name, dim, t.n_bytes, total)
+    assert dim == 256, (t.tensor_type.name, dim)
+    row_bytes = row_layout(t.tensor_type, dim)[0]
+    assert t.n_bytes == total * row_bytes, (t.tensor_type.name, dim, t.n_bytes, total, row_bytes)
     ids = field(ple, "deepseek41.ple.layers")
     sizes = field(ple, "deepseek41.ple.head_vocab_sizes")
     offsets = field(ple, "deepseek41.ple.head_offsets")
@@ -71,7 +83,7 @@ if not layers and table is not None:
     for e, layer in enumerate(ids):
         rows = sum(sizes[e * n_cols:(e + 1) * n_cols])
         assert offsets[e * n_cols] == start, (layer, offsets[e * n_cols], start)  # the layer's first row
-        layers[str(layer)] = entry(path, t.data_offset + start * ROW_BYTES, rows)
+        layers[str(layer)] = entry(path, t.data_offset + start * row_bytes, rows, t.tensor_type)
         start += rows
     assert start == total, (start, total)
 

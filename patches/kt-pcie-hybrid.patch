@@ -1,0 +1,1247 @@
+--- a/kt-kernel/ext_bindings.cpp
++++ b/kt-kernel/ext_bindings.cpp
+@@ -694,6 +694,33 @@
+     return py::make_tuple((unsigned long long)o[0], (unsigned long long)o[1], (unsigned long long)o[2]);
+   });
+   m.def("kt_gguf_cache_unpin", [](int layer, int expert) { kt_gguf_cache_unpin((uint64_t)layer, (int64_t)expert); });
++  m.def("register_pcie_hybrid", [](int64_t fn_ptr, int dev) {
++    return kt_pcie_register(reinterpret_cast<kt_pcie_hybrid_fn_t>(fn_ptr), dev);
++  });
++  m.def("pause_pcie_hybrid", []() { kt_pcie_pause(); });
++  m.def("pcie_hybrid_stats", [](bool drain_first) {
++    if (drain_first && kt_pcie_hybrid_enabled()) {
++      KtPcieWorker::instance().drain();
++      if (KtPcieWorker::instance().has_inflight_lease()) {
++        KtPcieWorker::instance().poll_lease(kt_pcie_hybrid_dev());
++      }
++    }
++    const auto& dg = kt_pcie_diag();
++    uint64_t acq = kt_pcie_pin_acq_atomic().load(std::memory_order_acquire);
++    uint64_t rel = kt_pcie_pin_rel_atomic().load(std::memory_order_acquire);
++    py::dict d;
++    d["state"] = (int)kt_pcie_state();
++    d["decode_calls"] = dg.decode_calls;
++    d["submitted"] = dg.submitted;
++    d["success"] = dg.success;
++    d["fallback"] = dg.fallback;
++    d["pin_acq"] = acq;
++    d["pin_rel"] = rel;
++    d["pin_out"] = (int64_t)(acq - rel);
++    d["acq_miss"] = dg.acq_miss;
++    d["pend_miss"] = dg.pend_miss;
++    return d;
++  }, py::arg("drain_first") = true);
+   m.def("get_knob", [](const std::string& name) { return kt_knob_get(name); });
+   py::class_<WorkerPool>(m, "WorkerPool").def(py::init<int>());
+   py::class_<WorkerPoolConfig>(m, "WorkerPoolConfig")
+--- /dev/null
++++ b/kt-kernel/operators/llamafile/kt_pcie_hybrid.hpp
+@@ -0,0 +1,703 @@
++#pragma once
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <dlfcn.h>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++using kt_pcie_hybrid_fn_t = int (*)(
++    int device_id,
++    int n_experts,
++    const void* const* h_gate,
++    const void* const* h_up,
++    const void* const* h_down,
++    const float* weights,
++    size_t gate_bytes,
++    size_t up_bytes,
++    size_t down_bytes,
++    int gate_type,
++    int up_type,
++    int down_type,
++    int K,
++    int N,
++    float swiglu_limit,
++    const float* h_input_fp32,
++    float* h_output_fp32);
++
++inline std::atomic<kt_pcie_hybrid_fn_t>& kt_pcie_hybrid_fn_atomic() {
++  static std::atomic<kt_pcie_hybrid_fn_t> fn{nullptr};
++  return fn;
++}
++
++enum KtPcieState : int {
++  KT_PCIE_PAUSED = 0,
++  KT_PCIE_ACTIVE = 1,
++  KT_PCIE_FATAL = 2,
++};
++
++inline std::atomic<int>& kt_pcie_state_atomic() {
++  static std::atomic<int> st{KT_PCIE_PAUSED};
++  return st;
++}
++
++inline KtPcieState kt_pcie_state() {
++  return static_cast<KtPcieState>(kt_pcie_state_atomic().load(std::memory_order_acquire));
++}
++
++inline bool kt_pcie_hybrid_enabled() {
++  static const bool on = []() {
++    const char* e = getenv("KT_PCIE_HYBRID");
++    return e != nullptr && e[0] == '1';
++  }();
++  return on;
++}
++
++inline void kt_pcie_mark_fatal() {
++  kt_pcie_state_atomic().store(KT_PCIE_FATAL, std::memory_order_release);
++  kt_pcie_hybrid_fn_atomic().store(nullptr, std::memory_order_release);
++}
++
++inline std::atomic<int>& kt_pcie_hybrid_dev_atomic();
++inline bool kt_pcie_register(kt_pcie_hybrid_fn_t fn, int dev) {
++  // Never allow re-registration after FATAL (e.g. from Triton guard finally block)
++  if (kt_pcie_state() == KT_PCIE_FATAL) return false;
++  if (!fn) {
++    int expected = KT_PCIE_ACTIVE;
++    kt_pcie_state_atomic().compare_exchange_strong(expected, KT_PCIE_PAUSED, std::memory_order_acq_rel);
++    kt_pcie_hybrid_fn_atomic().store(nullptr, std::memory_order_release);
++    return true;
++  }
++  kt_pcie_hybrid_dev_atomic().store(dev, std::memory_order_relaxed);
++  int cur = kt_pcie_state_atomic().load(std::memory_order_acquire);
++  if (cur == KT_PCIE_FATAL) return false;
++  if (!kt_pcie_state_atomic().compare_exchange_strong(cur, KT_PCIE_ACTIVE, std::memory_order_acq_rel)) {
++    if (cur == KT_PCIE_FATAL) return false;
++  }
++  kt_pcie_hybrid_fn_atomic().store(fn, std::memory_order_release);
++  return true;
++}
++
++inline kt_pcie_hybrid_fn_t kt_pcie_hybrid_fn() {
++  if (kt_pcie_state() != KT_PCIE_ACTIVE) return nullptr;
++  return kt_pcie_hybrid_fn_atomic().load(std::memory_order_acquire);
++}
++
++inline std::atomic<int>& kt_pcie_hybrid_dev_atomic() {
++  static std::atomic<int> dev{0};
++  return dev;
++}
++
++inline int kt_pcie_hybrid_dev() {
++  return kt_pcie_hybrid_dev_atomic().load(std::memory_order_relaxed);
++}
++
++inline int kt_pcie_fixed_split() {
++  static const int val = []() {
++    const char* e = getenv("KT_PCIE_FIXED_SPLIT");
++    return e ? atoi(e) : -1;
++  }();
++  return val;
++}
++
++inline bool kt_pcie_pin_enabled() {
++  static const bool on = []() {
++    if (!kt_pcie_hybrid_enabled()) return false;
++    const char* e = getenv("KT_PCIE_PIN");
++    return e != nullptr && e[0] == '1';
++  }();
++  return on;
++}
++
++inline bool kt_pcie_cache_pin_enabled() {
++  static const bool on = []() {
++    if (!kt_pcie_hybrid_enabled()) return false;
++    const char* e = getenv("KT_PCIE_CACHE_PIN");
++    return e != nullptr && e[0] == '1';
++  }();
++  return on;
++}
++
++inline bool kt_pcie_mem_get_info(size_t* free_b, size_t* total_b) {
++  using info_fn_t = int (*)(size_t*, size_t*);
++  static info_fn_t fn = []() -> info_fn_t {
++    void* h = dlopen("libcudart.so", RTLD_LAZY | RTLD_NOLOAD);
++    if (!h) h = dlopen("libcudart.so", RTLD_LAZY);
++    if (!h) h = dlopen("libcudart.so.12", RTLD_LAZY | RTLD_NOLOAD);
++    if (!h) h = dlopen("libcudart.so.12", RTLD_LAZY);
++    if (!h) return nullptr;
++    return reinterpret_cast<info_fn_t>(dlsym(h, "cudaMemGetInfo"));
++  }();
++  if (!fn) return false;
++  return fn(free_b, total_b) == 0;
++}
++
++inline bool kt_pcie_host_register(void* ptr, size_t bytes) {
++  if (!ptr || bytes == 0) return false;
++  using reg_fn_t = int (*)(void*, size_t, unsigned int);
++  static reg_fn_t reg_fn = []() -> reg_fn_t {
++    void* h = dlopen("libcudart.so", RTLD_LAZY | RTLD_NOLOAD);
++    if (!h) h = dlopen("libcudart.so", RTLD_LAZY);
++    if (!h) h = dlopen("libcudart.so.12", RTLD_LAZY | RTLD_NOLOAD);
++    if (!h) h = dlopen("libcudart.so.12", RTLD_LAZY);
++    if (!h) return nullptr;
++    return reinterpret_cast<reg_fn_t>(dlsym(h, "cudaHostRegister"));
++  }();
++  if (!reg_fn) return false;
++  return reg_fn(ptr, bytes, 0) == 0;
++}
++
++using kt_pcie_unpin_fn_t = void (*)(uint64_t layer_key, int64_t eid);
++
++inline std::atomic<uint64_t>& kt_pcie_pin_acq_atomic() { static std::atomic<uint64_t> v{0}; return v; }
++inline std::atomic<uint64_t>& kt_pcie_pin_rel_atomic() { static std::atomic<uint64_t> v{0}; return v; }
++
++struct KtPcieDmaLease {
++  uint64_t layer_key = 0;
++  int64_t eids[8] = {};
++  int count = 0;
++  kt_pcie_unpin_fn_t unpin_fn = nullptr;
++
++  bool active() const { return count > 0 && unpin_fn != nullptr; }
++  void release_all() {
++    if (unpin_fn) {
++      for (int i = 0; i < count; ++i) {
++        unpin_fn(layer_key, eids[i]);
++        kt_pcie_pin_rel_atomic().fetch_add(1, std::memory_order_relaxed);
++      }
++    }
++    count = 0;
++    unpin_fn = nullptr;
++  }
++};
++
++struct KtPcieJob {
++  int device_id = 0;
++  int n_experts = 0;
++  const void* h_gate[8] = {};
++  const void* h_up[8] = {};
++  const void* h_down[8] = {};
++  float weights[8] = {};
++  size_t gate_bytes = 0, up_bytes = 0, down_bytes = 0;
++  int gate_type = 0, up_type = 0, down_type = 0;
++  int K = 0, N = 0;
++  float swiglu_limit = 0.0f;
++  const float* h_input_fp32 = nullptr;
++  float* h_output_fp32 = nullptr;
++  KtPcieDmaLease lease;
++};
++
++class KtPcieWorker {
++ public:
++  static KtPcieWorker& instance() {
++    static KtPcieWorker* w = new KtPcieWorker();
++    return *w;
++  }
++
++  void launch(const KtPcieJob& j) {
++    {
++      std::lock_guard<std::mutex> lk(mu_);
++      job_ = j;
++      rc_ = 0;
++      done_ = false;
++      pending_ = true;
++    }
++    cv_.notify_one();
++  }
++
++  int wait(double& elapsed_us) {
++    std::unique_lock<std::mutex> lk(mu_);
++    cv_done_.wait(lk, [this] { return done_; });
++    elapsed_us = last_us_;
++    return rc_;
++  }
++
++  // Wait until no PCIe job is pending or executing in-flight.
++  void drain() {
++    std::unique_lock<std::mutex> lk(mu_);
++    cv_done_.wait(lk, [this] { return !pending_ && done_; });
++  }
++
++  static int choose_split(int M, int M_elig, double t_cpu, double t_pcie, double miss_wait_us = 0.0) {
++    const int fixed = kt_pcie_fixed_split();
++    if (fixed >= 0) {
++      if (M <= 0 || M_elig <= 0) return 0;
++      return fixed < M_elig ? fixed : M_elig;
++    }
++    if (M <= 1 || M_elig <= 0) return 0;
++    if (t_pcie <= 0.0) return 1;
++    if (t_cpu <= 0.0) return 0;
++    int best_g = 0;
++    double best_t = miss_wait_us + M * t_cpu;
++    for (int g = 1; g <= M_elig; ++g) {
++      double tc = miss_wait_us + (M - g) * t_cpu;
++      double tp = g * t_pcie;
++      double mk = tc > tp ? tc : tp;
++      if (mk < best_t * 0.97) {
++        best_t = mk;
++        best_g = g;
++      }
++    }
++    return best_g;
++  }
++
++ private:
++  KtPcieWorker() {
++    th_ = std::thread([this] { loop(); });
++    th_.detach();
++  }
++
++  void loop() {
++    for (;;) {
++      KtPcieJob j;
++      {
++        std::unique_lock<std::mutex> lk(mu_);
++        cv_.wait(lk, [this] { return pending_; });
++        j = job_;
++        pending_ = false;
++      }
++      auto t0 = std::chrono::steady_clock::now();
++      auto fn = kt_pcie_hybrid_fn();
++      int rc = 0;
++      if (inflight_lease_.active()) {
++        int prc = fn ? fn(inflight_dev_, 0, nullptr, nullptr, nullptr, nullptr,
++                          0, 0, 0, 0, 0, 0, 0, 0, 0.0f, nullptr, nullptr)
++                     : -6;
++        if (prc == 0) {
++          inflight_lease_.release_all();
++          has_lease_.store(false, std::memory_order_release);
++        } else if (prc == -5) {
++          // Prior DMA still in flight: keep inflight_lease_, release current job unused lease.
++          j.lease.release_all();
++          rc = -5;
++          goto finish_job;
++        } else {
++          // Fatal CUDA event error (-6): disable Hybrid permanently, NEVER release unverified inflight_lease_!
++          kt_pcie_mark_fatal();
++          j.lease.release_all();
++          rc = -6;
++          goto finish_job;
++        }
++      }
++      if (j.n_experts == 0) {
++        j.lease.release_all();
++        rc = 0;
++        goto finish_job;
++      }
++      rc = fn ? fn(j.device_id, j.n_experts, j.h_gate, j.h_up, j.h_down, j.weights,
++                   j.gate_bytes, j.up_bytes, j.down_bytes,
++                   j.gate_type, j.up_type, j.down_type,
++                   j.K, j.N, j.swiglu_limit, j.h_input_fp32, j.h_output_fp32)
++              : -1;
++      if (rc == 0 || rc == -1) {
++        // Normal completion or pre-DMA failure: safe to release current lease immediately.
++        j.lease.release_all();
++      } else if (rc == -4 || rc == -2 || rc == -5) {
++        // Timeout (-4) or mid-loop abort (-2): keep DMA pins held until GPU completion is proven.
++        if (j.lease.active()) {
++          inflight_lease_ = j.lease;
++          inflight_dev_ = j.device_id & 0xFFFF;
++          has_lease_.store(true, std::memory_order_release);
++        }
++      } else {
++        // Fatal CUDA error (-3, -6, etc.): keep DMA pins held permanently and disable Hybrid!
++        kt_pcie_mark_fatal();
++        if (j.lease.active()) {
++          inflight_lease_ = j.lease;
++          inflight_dev_ = j.device_id & 0xFFFF;
++          has_lease_.store(true, std::memory_order_release);
++        }
++      }
++    finish_job:;
++      auto t1 = std::chrono::steady_clock::now();
++      double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
++      {
++        std::lock_guard<std::mutex> lk(mu_);
++        rc_ = rc;
++        last_us_ = us;
++        done_ = true;
++      }
++      cv_done_.notify_all();
++    }
++  }
++
++ public:
++  bool has_inflight_lease() const { return has_lease_.load(std::memory_order_acquire); }
++  int poll_lease(int dev) {
++    if (!has_inflight_lease()) return 0;
++    KtPcieJob pj;
++    pj.device_id = dev & 0xFFFF;
++    pj.n_experts = 0;
++    launch(pj);
++    double dummy = 0.0;
++    return wait(dummy);
++  }
++
++ private:
++  std::mutex mu_;
++  std::condition_variable cv_, cv_done_;
++  std::thread th_;
++  KtPcieJob job_;
++  bool pending_ = false;
++  bool done_ = true;
++  int rc_ = 0;
++  double last_us_ = 0.0;
++  KtPcieDmaLease inflight_lease_;
++  int inflight_dev_ = 0;
++  std::atomic<bool> has_lease_{false};
++};
++
++inline void kt_pcie_pause() {
++  int expected = KT_PCIE_ACTIVE;
++  kt_pcie_state_atomic().compare_exchange_strong(expected, KT_PCIE_PAUSED, std::memory_order_acq_rel);
++  kt_pcie_hybrid_fn_atomic().store(nullptr, std::memory_order_release);
++  KtPcieWorker::instance().drain();
++}
++
++struct KtPcieDiag {
++  uint64_t decode_calls = 0;
++  uint64_t act_hist[9] = {};
++  uint64_t elig_hist[9] = {};
++  uint64_t skip_fn_null = 0;
++  uint64_t skip_act_lt2 = 0;
++  uint64_t skip_repack = 0;
++  uint64_t skip_cache_miss = 0;
++  uint64_t acq_miss = 0;
++  uint64_t pend_miss = 0;
++  uint64_t skip_split_zero = 0;
++  uint64_t submitted = 0;
++  uint64_t success = 0;
++  uint64_t fallback = 0;
++  uint64_t fb_rc[6] = {};  // [0]=other, [1]=-1, [2]=-2, [3]=-3, [4]=-4, [5]=-5
++  uint64_t sum_exps = 0;
++  double sum_pcie_us = 0.0;
++  double sum_wait_us = 0.0;
++
++  void record_fb(int rc, int layer, int n_exp, double pcie_us, int gt, int ut, int dt) {
++    fallback++;
++    int idx = (rc <= -1 && rc >= -5) ? (-rc) : 0;
++    fb_rc[idx]++;
++    if (fallback <= 8) {
++      fprintf(stderr, "[kt-pcie-fb #%llu] layer=%d rc=%d n_exp=%d pcie_us=%.0f types=(%d,%d,%d) decode=%llu\n",
++              (unsigned long long)fallback, layer, rc, n_exp, pcie_us, gt, ut, dt, (unsigned long long)decode_calls);
++      fflush(stderr);
++    }
++  }
++
++  void dump(const char* tag = "periodic") const {
++    if (decode_calls == 0) return;
++    fprintf(stderr,
++            "[kt-pcie-diag %s] decode=%llu act=[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu] "
++            "elig=[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu] "
++            "skip(fn0=%llu lt2=%llu rep=%llu miss=%llu g0=%llu) acq_m=%llu pnd_m=%llu "
++            "sub=%llu ok=%llu fb=%llu(r1=%llu,r2=%llu,r3=%llu,r4=%llu,r5=%llu,o=%llu) pins(%llu/%llu/%lld) exps=%llu avg_pcie=%.0fus avg_wait=%.0fus sum_wait=%.1fms\n",
++            tag, (unsigned long long)decode_calls,
++            (unsigned long long)act_hist[0], (unsigned long long)act_hist[1], (unsigned long long)act_hist[2],
++            (unsigned long long)act_hist[3], (unsigned long long)act_hist[4], (unsigned long long)act_hist[5],
++            (unsigned long long)act_hist[6], (unsigned long long)act_hist[7], (unsigned long long)act_hist[8],
++            (unsigned long long)elig_hist[0], (unsigned long long)elig_hist[1], (unsigned long long)elig_hist[2],
++            (unsigned long long)elig_hist[3], (unsigned long long)elig_hist[4], (unsigned long long)elig_hist[5],
++            (unsigned long long)elig_hist[6], (unsigned long long)elig_hist[7], (unsigned long long)elig_hist[8],
++            (unsigned long long)skip_fn_null, (unsigned long long)skip_act_lt2, (unsigned long long)skip_repack,
++            (unsigned long long)skip_cache_miss, (unsigned long long)skip_split_zero,
++            (unsigned long long)acq_miss, (unsigned long long)pend_miss,
++            (unsigned long long)submitted, (unsigned long long)success, (unsigned long long)fallback,
++            (unsigned long long)fb_rc[1], (unsigned long long)fb_rc[2], (unsigned long long)fb_rc[3],
++            (unsigned long long)fb_rc[4], (unsigned long long)fb_rc[5], (unsigned long long)fb_rc[0],
++            (unsigned long long)kt_pcie_pin_acq_atomic().load(std::memory_order_relaxed),
++            (unsigned long long)kt_pcie_pin_rel_atomic().load(std::memory_order_relaxed),
++            (long long)(kt_pcie_pin_acq_atomic().load(std::memory_order_relaxed) - kt_pcie_pin_rel_atomic().load(std::memory_order_relaxed)),
++            (unsigned long long)sum_exps,
++            success ? sum_pcie_us / success : 0.0,
++            success ? sum_wait_us / success : 0.0,
++            sum_wait_us / 1000.0);
++    fflush(stderr);
++  }
++};
++
++inline KtPcieDiag& kt_pcie_diag() {
++  static KtPcieDiag* d = []() {
++    auto* p = new KtPcieDiag();
++    std::atexit([]() { kt_pcie_diag().dump("atexit"); });
++    return p;
++  }();
++  return *d;
++}
++
++
++#include <cmath>
++#include <map>
++
++struct KtPcieCoarseKey {
++  int is_pinned;
++  int K;
++  int N;
++  int M;
++  int n_pending_miss;
++  int n_elig;
++
++  bool operator<(const KtPcieCoarseKey& o) const {
++    if (is_pinned != o.is_pinned) return is_pinned < o.is_pinned;
++    if (K != o.K) return K < o.K;
++    if (N != o.N) return N < o.N;
++    if (M != o.M) return M < o.M;
++    if (n_pending_miss != o.n_pending_miss) return n_pending_miss < o.n_pending_miss;
++    return n_elig < o.n_elig;
++  }
++};
++
++struct KtPcieFineKey {
++  int is_pinned;
++  int gate_type;
++  int up_type;
++  int down_type;
++  int K;
++  int N;
++  int M;
++  int n_pending_miss;
++  int n_elig;
++
++  KtPcieCoarseKey coarse() const {
++    return KtPcieCoarseKey{is_pinned, K, N, M, n_pending_miss, n_elig};
++  }
++
++  bool operator<(const KtPcieFineKey& o) const {
++    if (is_pinned != o.is_pinned) return is_pinned < o.is_pinned;
++    if (gate_type != o.gate_type) return gate_type < o.gate_type;
++    if (up_type != o.up_type) return up_type < o.up_type;
++    if (down_type != o.down_type) return down_type < o.down_type;
++    if (K != o.K) return K < o.K;
++    if (N != o.N) return N < o.N;
++    if (M != o.M) return M < o.M;
++    if (n_pending_miss != o.n_pending_miss) return n_pending_miss < o.n_pending_miss;
++    return n_elig < o.n_elig;
++  }
++};
++
++struct KtPcieArm {
++  // Effective population: ALL completions (normal + fallback/timeout) share mean and variance
++  double n_all = 0.0;
++  double mean_all = 0.0;
++  double m2_all = 0.0;
++  // Separate normal vs fallback counters for diagnostics
++  double n_ok = 0.0;
++  double mean_ok = 0.0;
++  double n_fb = 0.0;
++
++  double total() const { return n_all; }
++  double eff_mean() const { return n_all > 0.0 ? mean_all : 1e18; }
++  double eff_var() const {
++    if (n_all < 2.0) return 1e12;
++    return m2_all / (n_all - 1.0);
++  }
++  double eff_var_of_mean() const {
++    if (n_all < 2.0) return 1e12;
++    return (m2_all / (n_all - 1.0)) / n_all;
++  }
++  void record(double us, bool is_fb) {
++    n_all += 1.0;
++    double d = us - mean_all;
++    mean_all += d / n_all;
++    double d2 = us - mean_all;
++    m2_all += d * d2;
++    if (is_fb) {
++      n_fb += 1.0;
++    } else {
++      n_ok += 1.0;
++      mean_ok += (us - mean_ok) / n_ok;
++    }
++    if (n_all >= 64.0) {
++      n_all *= 0.5;
++      m2_all *= 0.5;
++      n_ok *= 0.5;
++      n_fb *= 0.5;
++    }
++  }
++};
++
++struct KtPcieBucket {
++  KtPcieArm arms[7];  // g = 0..6 (up to actual n_elig, no hardcoded max_g=4 cap)
++  uint64_t chosen_cnt[7] = {};  // actual selection count per g
++  uint64_t calls = 0;
++  int reprobe_g = -1;
++  int reprobe_left = 0;
++  int reprobe_cursor = 0;
++};
++
++struct KtPcieDynBandit {
++  std::map<KtPcieCoarseKey, KtPcieBucket> coarse_tbl;
++  std::map<KtPcieFineKey, KtPcieBucket> fine_tbl;
++  uint64_t total_calls = 0;
++
++  // Empirical-Bayes hierarchical blend using strictly DISJOINT sibling pool (c minus f) -> zero double-counting!
++  static void blended_stats(const KtPcieArm& c, const KtPcieArm& f, double& out_mean, double& out_vom, double& out_n) {
++    double wf = f.n_all;
++    double n_sib = c.n_all - f.n_all;
++    if (n_sib < 0.0) n_sib = 0.0;
++    double wc = (n_sib >= 1.0) ? (n_sib < 8.0 ? n_sib : 8.0) : 0.0;
++    if (wf >= 16.0 && wc > 2.0) wc = 2.0;
++    double w = wf + wc;
++    if (w <= 0.0) {
++      out_mean = 1e18;
++      out_vom = 1e12;
++      out_n = 0.0;
++      return;
++    }
++    double sib_mean = (n_sib >= 1.0) ? ((c.n_all * c.mean_all - f.n_all * f.mean_all) / n_sib) : f.mean_all;
++    out_mean = (wf * f.mean_all + wc * sib_mean) / w;
++    double v_f = (f.n_all >= 2.0) ? f.eff_var() : ((c.n_all >= 2.0) ? c.eff_var() : 1e10);
++    double v_c = (c.n_all >= 2.0) ? c.eff_var() : v_f;
++    double v_blend = (wf * v_f + wc * v_c) / w;
++    out_vom = (w >= 2.0) ? (v_blend / w) : 1e12;
++    out_n = w;
++  }
++
++  int choose_g(const KtPcieFineKey& fkey, int n_elig) {
++    static int fixed = []() {
++      const char* e = std::getenv("KT_PCIE_FIXED_SPLIT");
++      return (e && e[0]) ? std::atoi(e) : -1;
++    }();
++    if (fixed >= 0) return fixed < n_elig ? fixed : n_elig;
++    int max_g = n_elig < 6 ? n_elig : 6;
++    if (max_g <= 0) return 0;
++
++    KtPcieCoarseKey ckey = fkey.coarse();
++    auto& cbk = coarse_tbl[ckey];
++    auto& fbk = fine_tbl[fkey];
++    cbk.calls++;
++    fbk.calls++;
++    total_calls++;
++    if (total_calls % 8000 == 0) dump("8000", false);
++
++    // 1. Measure g=0 baseline first on coarse shared prior (zero PCIe cost)
++    if (cbk.arms[0].total() < 6.0) return 0;
++
++    // 2. Active periodic re-probe in progress (coarse-level)
++    if (cbk.reprobe_left > 0 && cbk.reprobe_g >= 0 && cbk.reprobe_g <= max_g) {
++      cbk.reprobe_left--;
++      return cbk.reprobe_g;
++    }
++
++    // 3. Coarse-level initial exploration (shared across quant types -> fast convergence)
++    double c0_m = cbk.arms[0].eff_mean();
++    double c0_vom = cbk.arms[0].eff_var_of_mean();
++    for (int g = 1; g <= max_g; ++g) {
++      if (cbk.arms[g].total() < 4.0) {
++        if (g >= 2 && cbk.arms[g - 1].total() >= 4.0) {
++          double prev_m = cbk.arms[g - 1].eff_mean();
++          double prev_vom = cbk.arms[g - 1].eff_var_of_mean();
++          double se = std::sqrt(c0_vom + prev_vom);
++          if (prev_m > c0_m + se) break;  // prune higher g when g-1 is already significantly slower than g=0
++        }
++        return g;
++      }
++    }
++
++    // 4. Fine-level blended variance-gated adoption
++    double m0 = 0.0, vom0 = 0.0, n0 = 0.0;
++    blended_stats(cbk.arms[0], fbk.arms[0], m0, vom0, n0);
++
++    int best_g = 0;
++    double best_m = m0;
++    for (int g = 1; g <= max_g; ++g) {
++      double mg = 0.0, vomg = 0.0, ng = 0.0;
++      blended_stats(cbk.arms[g], fbk.arms[g], mg, vomg, ng);
++      if (ng < 4.0) continue;
++      if (mg < best_m) {
++        double se_diff = std::sqrt(vom0 + vomg);
++        if (mg + 1.5 * se_diff < m0) {
++          best_m = mg;
++          best_g = g;
++        }
++      }
++    }
++
++    // 5. Periodic re-evaluation driven by coarse bucket calls (never locks out permanently)
++    if (cbk.calls % 256 == 0) {
++      int cands[3] = {0, best_g > 0 ? best_g - 1 : 1, best_g < max_g ? best_g + 1 : 0};
++      int pick = cands[cbk.reprobe_cursor % 3];
++      cbk.reprobe_cursor++;
++      if (pick >= 0 && pick <= max_g) {
++        cbk.reprobe_g = pick;
++        cbk.reprobe_left = 1;
++        return pick;
++      }
++    }
++    if (best_g >= 0 && best_g <= 6) { cbk.chosen_cnt[best_g]++; fbk.chosen_cnt[best_g]++; }
++    return best_g;
++  }
++
++  void record(const KtPcieFineKey& fkey, int g, double join_us, bool is_fb) {
++    if (g < 0 || g > 6) return;
++    coarse_tbl[fkey.coarse()].arms[g].record(join_us, is_fb);
++    fine_tbl[fkey].arms[g].record(join_us, is_fb);
++  }
++
++  void dump(const char* tag = "atexit", bool dump_all_fine = true) const {
++    if (coarse_tbl.empty()) return;
++    int g0_cnt = 0, gpos_cnt = 0;
++    fprintf(stderr, "[kt-pcie-dyn %s] total=%llu coarse=%zu fine=%zu\n",
++            tag, (unsigned long long)total_calls, coarse_tbl.size(), fine_tbl.size());
++    for (const auto& kv : coarse_tbl) {
++      const auto& k = kv.first;
++      const auto& b = kv.second;
++      int max_g = k.n_elig < 6 ? k.n_elig : 6;
++      double m0 = b.arms[0].eff_mean();
++      double vom0 = b.arms[0].eff_var_of_mean();
++      int bg = 0;
++      double bm = m0;
++      for (int g = 1; g <= max_g; ++g) {
++        if (b.arms[g].total() < 4.0) continue;
++        double mg = b.arms[g].eff_mean();
++        double se = std::sqrt(vom0 + b.arms[g].eff_var_of_mean());
++        if (mg < bm && mg + 1.5 * se < m0) { bm = mg; bg = g; }
++      }
++      if (bg == 0) g0_cnt++; else gpos_cnt++;
++      fprintf(stderr, "  [C] pin=%d M=%d miss=%d elig=%d calls=%llu sel=[%llu,%llu,%llu,%llu,%llu] |",
++              k.is_pinned, k.M, k.n_pending_miss, k.n_elig, (unsigned long long)b.calls,
++              (unsigned long long)b.chosen_cnt[0], (unsigned long long)b.chosen_cnt[1],
++              (unsigned long long)b.chosen_cnt[2], (unsigned long long)b.chosen_cnt[3],
++              (unsigned long long)b.chosen_cnt[4]);
++      for (int g = 0; g <= max_g; ++g) {
++        if (b.arms[g].total() >= 1.0) {
++          double se = b.arms[g].total() >= 2.0 ? std::sqrt(b.arms[g].eff_var_of_mean()) : 0.0;
++          fprintf(stderr, " g%d=%.0f±%.0f(n=%.0f,fb=%.0f)", g, b.arms[g].eff_mean(), se, b.arms[g].n_all, b.arms[g].n_fb);
++        }
++      }
++      fprintf(stderr, "\n");
++    }
++    fprintf(stderr, "  [SUMMARY] coarse_g0=%d coarse_gpos=%d\n", g0_cnt, gpos_cnt);
++    if (dump_all_fine) {
++      for (const auto& kv : fine_tbl) {
++        if (kv.second.calls < 8) continue;
++        const auto& k = kv.first;
++        const auto& b = kv.second;
++        int max_g = k.n_elig < 6 ? k.n_elig : 6;
++        fprintf(stderr, "  [F] pin=%d t=(%d,%d,%d) M=%d miss=%d elig=%d calls=%llu |",
++                k.is_pinned, k.gate_type, k.up_type, k.down_type, k.M, k.n_pending_miss, k.n_elig,
++                (unsigned long long)b.calls);
++        for (int g = 0; g <= max_g; ++g) {
++          if (b.arms[g].total() >= 1.0) {
++            fprintf(stderr, " g%d=%.0f(n=%.0f,fb=%.0f)", g, b.arms[g].eff_mean(), b.arms[g].n_all, b.arms[g].n_fb);
++          }
++        }
++        fprintf(stderr, "\n");
++      }
++    }
++    fflush(stderr);
++  }
++};
++
++inline KtPcieDynBandit& kt_pcie_bandit() {
++  static KtPcieDynBandit b;
++  static bool reg = []() {
++    std::atexit([]() { kt_pcie_bandit().dump("atexit", true); });
++    return true;
++  }();
++  (void)reg;
++  return b;
++}
+--- a/kt-kernel/operators/llamafile/moe.hpp
++++ b/kt-kernel/operators/llamafile/moe.hpp
+@@ -76,6 +76,7 @@
+ };
+ inline KtPhaseAcc g_kt_phase_acc[16];
+ #include "kt_iq1mt.hpp"
++#include "kt_pcie_hybrid.hpp"
+ 
+ inline void debug_quant(void* input, ggml_type type) {
+   std::vector<float> output(ggml_blck_size(type));
+@@ -307,14 +308,77 @@
+     static const bool on = getenv("KT_GGUF_CACHE_IQ1M_T") != nullptr && getenv("KT_GGUF_CACHE_IQ1M_T")[0] == '1';
+     return on;
+   }
++  // Opt-in pinned contiguous arena for 64 GiB cache Direct DMA (KT_PCIE_CACHE_PIN=1)
++  uint8_t* pinned_arena_ = nullptr;
++  size_t pinned_arena_size_ = 0;
++  size_t pinned_arena_used_ = 0;
++  bool pinned_arena_ok_ = false;
++  std::once_flag pinned_arena_once_;
++
++  void init_pinned_arena() {
++    std::call_once(pinned_arena_once_, [this]() {
++      if (!on() || !kt_pcie_cache_pin_enabled()) return;
++      size_t sz = budget;
++      if (const char* cap = getenv("KT_PCIE_CACHE_PIN_GIB")) {
++        double g = atof(cap);
++        if (g > 0.0) {
++          size_t cap_b = (size_t)(g * (1ull << 30));
++          if (cap_b < sz) sz = cap_b;
++        }
++      }
++      sz = (sz + 4095) & ~size_t(4095);
++      if (sz == 0) return;
++      void* ptr = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++      if (ptr == MAP_FAILED) {
++        fprintf(stderr, "[kt-pcie-cache-pin] mmap(%.2f GiB) failed\n", sz / 1073741824.0);
++        fflush(stderr);
++        return;
++      }
++      size_t f0 = 0, t0 = 0, f1 = 0, t1 = 0;
++      kt_pcie_mem_get_info(&f0, &t0);
++      bool ok = kt_pcie_host_register(ptr, sz);
++      kt_pcie_mem_get_info(&f1, &t1);
++      if (ok) {
++        pinned_arena_ = (uint8_t*)ptr;
++        pinned_arena_size_ = sz;
++        pinned_arena_used_ = 0;
++        pinned_arena_ok_ = true;
++        fprintf(stderr, "[kt-pcie-cache-pin] arena=%.2fGiB pinned=1 vram_before=%.1fMiB vram_after=%.1fMiB vram_delta=%.1fMiB\n",
++                sz / 1073741824.0, f0 / 1048576.0, f1 / 1048576.0, ((double)f1 - (double)f0) / 1048576.0);
++      } else {
++        munmap(ptr, sz);
++        fprintf(stderr, "[kt-pcie-cache-pin] arena=%.2fGiB pinned=0 (cudaHostRegister failed, falling back to staging)\n",
++                sz / 1073741824.0);
++      }
++      fflush(stderr);
++    });
++  }
++
++  bool is_in_pinned_arena(const void* p0, const void* p1, const void* p2) const {
++    if (!pinned_arena_ok_ || !pinned_arena_) return false;
++    const uintptr_t lo = (uintptr_t)pinned_arena_;
++    const uintptr_t hi = lo + pinned_arena_size_;
++    auto ok = [lo, hi](const void* p) {
++      uintptr_t u = (uintptr_t)p;
++      return u >= lo && u < hi;
++    };
++    return ok(p0) && ok(p1) && ok(p2);
++  }
++
+   std::unordered_map<size_t, std::vector<uint8_t*>> slab_cls;
+   static size_t slot_class(size_t need) { return (need + 65535) & ~size_t(65535); }
+   uint8_t* slab_take_cls(size_t need) {
+     const size_t cls = slot_class(need);
+     auto& fl = slab_cls[cls];
+     if (fl.empty()) {
++      const size_t blk_sz = cls * 16;
+       void* blk = nullptr;
+-      if (posix_memalign(&blk, 4096, cls * 16) != 0) return nullptr;
++      if (pinned_arena_ok_ && pinned_arena_used_ + blk_sz <= pinned_arena_size_) {
++        blk = pinned_arena_ + pinned_arena_used_;
++        pinned_arena_used_ += blk_sz;
++      } else {
++        if (posix_memalign(&blk, 4096, blk_sz) != 0) return nullptr;
++      }
+       for (int i = 15; i >= 0; --i) fl.push_back((uint8_t*)blk + (size_t)i * cls);
+       slab_slots += 16;
+     }
+@@ -362,6 +426,7 @@
+     if (const char* kr = getenv("KT_GGUF_CACHE_KEEP_ROWS")) keep_rows = std::max(1, atoi(kr));
+     const char* e = getenv("KT_GGUF_EXPERT_CACHE_GIB");
+     budget = e ? (size_t)(atof(e) * (1ull << 30)) : 0;
++    if (budget > 0) init_pinned_arena();
+   }
+   bool on() const { return budget > 0; }
+ 
+@@ -655,6 +720,22 @@
+   for (int t = 0; t < 3; ++t) out[t] = (uintptr_t)e.data[t];
+   return 1;
+ }
++// Resident-only DMA peek: excludes transient entries (not in map), checks pinned-arena membership,
++// and increments Entry::pins independently of forward release() so eviction is blocked until DMA completes.
++inline int kt_gguf_cache_peek_for_dma(uint64_t layer_key, int64_t id, uintptr_t out[3], bool* in_pinned_arena) {
++  KtExpertCache& c = kt_expert_cache();
++  std::lock_guard<std::mutex> lk(c.mu);
++  auto f = c.map.find((layer_key << 32) | (uint64_t)id);
++  if (f == c.map.end()) return 0;  // absent or transient -> excluded from DMA
++  KtExpertCache::Entry& e = f->second;
++  if (e.left && e.left->load(std::memory_order_acquire) > 0) return 0;
++  if (!e.data[0] || !e.data[1] || !e.data[2]) return 0;
++  e.pins++;
++  kt_pcie_pin_acq_atomic().fetch_add(1, std::memory_order_relaxed);
++  for (int t = 0; t < 3; ++t) out[t] = (uintptr_t)e.data[t];
++  if (in_pinned_arena) *in_pinned_arena = c.is_in_pinned_arena(e.data[0], e.data[1], e.data[2]);
++  return 1;
++}
+ inline void kt_gguf_cache_unpin(uint64_t layer_key, int64_t id) {
+   KtExpertCache& c = kt_expert_cache();
+   std::lock_guard<std::mutex> lk(c.mu);
+@@ -877,6 +958,15 @@
+   // bit t of kt_rep_[e]: the cache holds expert e's tensor t repacked (kt_iq1mt);
+   // in RAM-resident mode kt_local_rep_ holds the same bitmask for all experts
+   std::vector<uint8_t> kt_rep_;
++  std::vector<float> kt_pcie_out_;
++  double kt_ema_cpu_us_ = 0.0;
++  double kt_ema_pcie_us_ = 0.0;
++  double kt_ema_miss_us_ = 0.0;
++  uint64_t kt_pcie_calls_ = 0;
++  uint64_t kt_pcie_exps_ = 0;
++  uint64_t kt_fwd1_calls_ = 0;
++  double kt_sum_cpu_us_ = 0.0, kt_sum_pcie_us_ = 0.0, kt_sum_wait_us_ = 0.0;
++  bool kt_ram_pinned_ = false;
+   bool kt_rep(int64_t e, int t) const {
+     return kt_cache_on_ ? (!kt_rep_.empty() && ((kt_rep_[e] >> t) & 1)) : (((kt_local_rep_ >> t) & 1) != 0);
+   }
+@@ -1227,6 +1317,19 @@
+       config_.up_type = kernel_up_type_;
+     }
+     kt_probe_kernels();
++    if (!kt_cache_on_ && kt_local_rep_ == 0 && tp_part_idx == 0 && kt_pcie_pin_enabled()) {
++      const size_t gb = kt_bytes(config_.gate_type, config_.intermediate_size, config_.hidden_size);
++      const size_t ub = kt_bytes(config_.up_type, config_.intermediate_size, config_.hidden_size);
++      const size_t db = kt_bytes(config_.down_type, config_.hidden_size, config_.intermediate_size);
++      bool ok = kt_pcie_host_register(m_local_gate_proj_, (size_t)config_.expert_num * gb) &&
++                kt_pcie_host_register(m_local_up_proj_, (size_t)config_.expert_num * ub) &&
++                kt_pcie_host_register(m_local_down_proj_, (size_t)config_.expert_num * db);
++      kt_ram_pinned_ = ok;
++      if (config_.layer_idx == 0 || config_.layer_idx == 35) {
++        fprintf(stderr, "[kt-pcie-pin L%d] pinned=%d (%.1f MiB)\n", config_.layer_idx, (int)ok,
++                (double)config_.expert_num * (gb + ub + db) / (1024.0 * 1024.0));
++      }
++    }
+   }
+ 
+   // one block of zeros through each tensor's kernel: a type this build cannot multiply stops the load here
+@@ -1292,7 +1395,7 @@
+     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+   }
+ 
+-  void forward_one(int k, const int64_t* expert_ids, const float* weights, const void* input, float* output) {
++  void forward_one(int k, const int64_t* expert_ids, const float* weights, const void* input, float* output, bool allow_pcie = false) {
+     KtTraceEnd kt_trace_end{this, std::chrono::steady_clock::now()};
+     if (!kt_cache_acquire(expert_ids, k)) prefetch_experts(expert_ids, k);
+     auto pool = config_.pool->get_subpool(tp_part_idx);
+@@ -1369,6 +1472,153 @@
+       return;
+     }
+ 
++    // Hybrid CPU + PCIe-to-GPU split: separate pure cache-hit CPU latency from NVMe miss wait
++    int pcie_n = 0;
++    int64_t pcie_eids[8] = {};
++    float pcie_ws[8] = {};
++    int n_acq_miss = 0;
++    int n_pending_miss = 0;
++    if (kt_cache_on_) {
++      for (int ei = 0; ei < activated_expert; ++ei) {
++        int64_t eid = m_expert_id_map_[ei];
++        if (eid >= 0 && kt_left_[eid] != nullptr) {
++          n_acq_miss++;
++          if (kt_left_[eid]->load(std::memory_order_acquire) != 0) n_pending_miss++;
++        }
++      }
++    }
++    int n_miss = n_pending_miss;
++    bool kt_dyn_tracked = false;
++    KtPcieFineKey kt_dyn_key{};
++    const auto kt_t_cpu_start = std::chrono::steady_clock::now();
++    if (allow_pcie && tp_part_idx == 0) {
++      if (kt_pcie_hybrid_enabled() && KtPcieWorker::instance().has_inflight_lease()) {
++        KtPcieWorker::instance().poll_lease(kt_pcie_hybrid_dev());
++      }
++      auto& dg = kt_pcie_diag();
++      dg.decode_calls++;
++      dg.acq_miss += n_acq_miss;
++      dg.pend_miss += n_pending_miss;
++      dg.act_hist[activated_expert < 8 ? activated_expert : 8]++;
++      if (dg.decode_calls % 4000 == 0) dg.dump("4000");
++      if (kt_pcie_hybrid_fn() == nullptr) {
++        dg.skip_fn_null++;
++      } else if (activated_expert < 2) {
++        dg.skip_act_lt2++;
++      } else {
++      const bool ram_raw_ok = !kt_cache_on_ && (kt_local_rep_ == 0);
++      int elig_idx[32];
++      int n_elig = 0;
++      for (int ei = 0; ei < activated_expert && n_elig < 8; ++ei) {
++        int64_t eid = m_expert_id_map_[ei];
++        if (eid < 0) continue;
++        if (kt_cache_on_) {
++          const bool ready = (kt_left_[eid] == nullptr) || (kt_left_[eid]->load(std::memory_order_acquire) == 0);
++          if (ready && kt_rep_[eid] == 0 && kt_gate_ptr_[eid] && kt_up_ptr_[eid] && kt_down_ptr_[eid]) {
++            elig_idx[n_elig++] = ei;
++          }
++        } else if (ram_raw_ok) {
++          elig_idx[n_elig++] = ei;
++        }
++      }
++      dg.elig_hist[n_elig < 8 ? n_elig : 8]++;
++      if (n_elig == 0) {
++        if (!kt_cache_on_ && kt_local_rep_ != 0) dg.skip_repack++;
++        else if (n_miss > 0) dg.skip_cache_miss++;
++      }
++      const bool is_pinned_path = kt_cache_on_ ? kt_expert_cache().pinned_arena_ok_ : kt_ram_pinned_;
++      kt_dyn_key = KtPcieFineKey{
++          is_pinned_path ? 1 : 0,
++          (int)config_.gate_type, (int)config_.up_type, (int)config_.down_type,
++          config_.hidden_size, config_.intermediate_size,
++          activated_expert < 6 ? activated_expert : 6,
++          n_pending_miss < 6 ? n_pending_miss : 6,
++          n_elig < 6 ? n_elig : 6};
++      int g_star = 0;
++      if (n_elig > 0) {
++        kt_dyn_tracked = true;
++        g_star = kt_pcie_bandit().choose_g(kt_dyn_key, n_elig);
++      }
++      if (g_star <= 0) {
++        dg.skip_split_zero++;
++      } else {
++        dg.submitted++;
++        if ((int)kt_pcie_out_.size() < config_.hidden_size) kt_pcie_out_.resize(config_.hidden_size);
++        KtPcieJob job;
++        const bool is_pinned = (!kt_cache_on_ && kt_ram_pinned_);
++        job.device_id = kt_pcie_hybrid_dev() | (is_pinned ? (1 << 16) : 0);
++        job.n_experts = g_star;
++        job.gate_bytes = kt_bytes(config_.gate_type, config_.intermediate_size, config_.hidden_size);
++        job.up_bytes   = kt_bytes(config_.up_type,   config_.intermediate_size, config_.hidden_size);
++        job.down_bytes = kt_bytes(config_.down_type, config_.hidden_size, config_.intermediate_size);
++        job.gate_type = config_.gate_type;
++        job.up_type   = config_.up_type;
++        job.down_type = config_.down_type;
++        job.K = config_.hidden_size;
++        job.N = config_.intermediate_size;
++        job.swiglu_limit = config_.swiglu_limit;
++        job.h_input_fp32 = s_input_fp32_;
++        job.h_output_fp32 = kt_pcie_out_.data();
++        bool peeled[32] = {};
++        bool all_cache_pinned = kt_cache_on_;
++        int actual_p = 0;
++        if (kt_cache_on_) {
++          job.lease.layer_key = (uint64_t)config_.layer_idx;
++          job.lease.unpin_fn = &kt_gguf_cache_unpin;
++        }
++        for (int p = 0; p < g_star; ++p) {
++          int ei = elig_idx[p];
++          int64_t eid = m_expert_id_map_[ei];
++          if (kt_cache_on_) {
++            uintptr_t ptrs[3] = {};
++            bool in_pin = false;
++            if (!kt_gguf_cache_peek_for_dma((uint64_t)config_.layer_idx, eid, ptrs, &in_pin)) {
++              continue;  // transient or not ready -> leave on CPU
++            }
++            if (!in_pin) all_cache_pinned = false;
++            job.h_gate[actual_p] = (const void*)ptrs[0];
++            job.h_up[actual_p]   = (const void*)ptrs[1];
++            job.h_down[actual_p] = (const void*)ptrs[2];
++            job.lease.eids[job.lease.count++] = eid;
++          } else {
++            job.h_gate[actual_p] = kt_rows(eid, 0, 0);
++            job.h_up[actual_p]   = kt_rows(eid, 1, 0);
++            job.h_down[actual_p] = kt_rows(eid, 2, 0);
++          }
++          peeled[ei] = true;
++          pcie_eids[actual_p] = eid;
++          float ew = 0.0f;
++          for (int j = 0; j < k; ++j) {
++            if (expert_ids[j] == eid) { ew = weights[j]; break; }
++          }
++          job.weights[actual_p] = ew;
++          pcie_ws[actual_p] = ew;
++          actual_p++;
++        }
++        int keep_n = 0;
++        for (int ei = 0; ei < activated_expert; ++ei) {
++          if (!peeled[ei]) {
++            m_expert_id_map_[keep_n] = m_expert_id_map_[ei];
++            keep_n++;
++          }
++        }
++        activated_expert = keep_n;
++        job.n_experts = actual_p;
++        if (kt_cache_on_) {
++          job.device_id = kt_pcie_hybrid_dev() | (all_cache_pinned ? (1 << 16) : 0);
++        }
++        pcie_n = actual_p;
++        if (pcie_n > 0) {
++          KtPcieWorker::instance().launch(job);
++        } else {
++          job.lease.release_all();
++          dg.submitted--;
++          dg.skip_cache_miss++;
++        }
++      }
++      }
++    }
++
+     const ggml_type dn_vdt = kt_effective_vec_dot_type((ggml_type)config_.down_type);
+     const int dn_blck = (int)ggml_blck_size(dn_vdt);
+     const size_t dn_tsize = ggml_type_size(dn_vdt);
+@@ -1378,7 +1628,7 @@
+     int nth = config_.intermediate_size / gu_block;
+     const auto kt_t_gu = std::chrono::steady_clock::now();
+ 
+-    pool->do_work_stealing_job(
++    if (activated_expert > 0) pool->do_work_stealing_job(
+         nth * activated_expert, nullptr,
+         [&](int task_id) {
+           int act_idx = task_id / nth;
+@@ -1411,7 +1661,7 @@
+         },
+         nullptr);
+ 
+-    if (gu_block % dn_blck != 0) {
++    if (activated_expert > 0 && gu_block % dn_blck != 0) {
+       const int nqb = config_.intermediate_size / dn_blck;
+       pool->do_work_stealing_job(
+           activated_expert * nqb, nullptr,
+@@ -1448,28 +1698,122 @@
+     const uint64_t ph2 = phase_.on ? phase_now() : 0;
+     const int dn_block = (config_.hidden_size % 64 == 0) ? 64 : config_.m_block;
+     nth = config_.hidden_size / dn_block;
+-    pool->do_work_stealing_job(
+-        nth, nullptr,
+-        [&](int task_id) {
+-          int ith = task_id;
+-          for (int i = ith * dn_block; i < (ith + 1) * dn_block; i++) {
+-            output[i] = 0;
+-          }
+-          for (int expert_idx = 0; expert_idx < activated_expert; expert_idx++) {
+-            int64_t expert_id = m_expert_id_map_[expert_idx];
+-            if (expert_id == -1) {
+-              continue;
+-            }
+-            void* down_proj_ptr = kt_rows(expert_id, 2, (size_t)ith * dn_block);
+-            float* down_output_ptr = s_down_output_[expert_idx] + ith * dn_block;
+-            kt_mm(expert_id, 2, dn_block, 1, down_proj_ptr, s_down_input_[expert_idx], down_output_ptr, dn_block);
+-            const float expert_weight = act_weights[expert_idx];
++    if (activated_expert > 0) {
++      pool->do_work_stealing_job(
++          nth, nullptr,
++          [&](int task_id) {
++            int ith = task_id;
+             for (int i = ith * dn_block; i < (ith + 1) * dn_block; i++) {
+-              output[i] += s_down_output_[expert_idx][i] * expert_weight;
++              output[i] = 0;
++            }
++            for (int expert_idx = 0; expert_idx < activated_expert; expert_idx++) {
++              int64_t expert_id = m_expert_id_map_[expert_idx];
++              if (expert_id == -1) {
++                continue;
++              }
++              void* down_proj_ptr = kt_rows(expert_id, 2, (size_t)ith * dn_block);
++              float* down_output_ptr = s_down_output_[expert_idx] + ith * dn_block;
++              kt_mm(expert_id, 2, dn_block, 1, down_proj_ptr, s_down_input_[expert_idx], down_output_ptr, dn_block);
++              const float expert_weight = act_weights[expert_idx];
++              for (int i = ith * dn_block; i < (ith + 1) * dn_block; i++) {
++                output[i] += s_down_output_[expert_idx][i] * expert_weight;
++              }
+             }
++          },
++          nullptr);
++      double cpu_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - kt_t_cpu_start).count();
++      if (n_miss == 0) {
++        double per_cpu = cpu_us / activated_expert;
++        kt_ema_cpu_us_ = kt_ema_cpu_us_ <= 0.0 ? per_cpu : 0.9 * kt_ema_cpu_us_ + 0.1 * per_cpu;
++      } else {
++        double est_miss = cpu_us - (kt_ema_cpu_us_ > 0.0 ? activated_expert * kt_ema_cpu_us_ : 0.0);
++        if (est_miss > 50.0) {
++          kt_ema_miss_us_ = kt_ema_miss_us_ <= 0.0 ? est_miss : 0.9 * kt_ema_miss_us_ + 0.1 * est_miss;
++        }
++      }
++    } else {
++      memset(output, 0, (size_t)config_.hidden_size * sizeof(float));
++    }
++    bool kt_pcie_was_fb = false;
++    if (pcie_n > 0) {
++      auto t_wait0 = std::chrono::steady_clock::now();
++      double pcie_us = 0.0;
++      int rc = KtPcieWorker::instance().wait(pcie_us);
++      double wait_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t_wait0).count();
++      if (rc == 0) {
++        const float* po = kt_pcie_out_.data();
++        for (int i = 0; i < config_.hidden_size; ++i) output[i] += po[i];
++        double per_pcie = pcie_us / pcie_n;
++        kt_ema_pcie_us_ = kt_ema_pcie_us_ <= 0.0 ? per_pcie : 0.9 * kt_ema_pcie_us_ + 0.1 * per_pcie;
++        kt_pcie_calls_++;
++        kt_pcie_exps_ += pcie_n;
++        {
++          auto& dg = kt_pcie_diag();
++          dg.success++;
++          dg.sum_exps += pcie_n;
++          dg.sum_pcie_us += pcie_us;
++          dg.sum_wait_us += wait_us;
++        }
++        kt_sum_pcie_us_ += pcie_us;
++        kt_sum_wait_us_ += wait_us;
++        {
++          static uint64_t g_calls = 0, g_exps = 0;
++          static double g_pcie_us = 0.0, g_wait_us = 0.0;
++          g_calls++;
++          g_exps += pcie_n;
++          g_pcie_us += pcie_us;
++          g_wait_us += wait_us;
++          if (g_calls % 4000 == 0) {
++            fprintf(stderr, "[kt-pcie-all] calls=%llu exps=%llu avg_g=%.2f avg_pcie=%.0fus avg_wait=%.0fus sum_wait=%.1fms pinned=%d\n",
++                    (unsigned long long)g_calls, (unsigned long long)g_exps,
++                    (double)g_exps / g_calls, g_pcie_us / g_calls, g_wait_us / g_calls,
++                    g_wait_us / 1000.0, (int)kt_ram_pinned_);
+           }
+-        },
+-        nullptr);
++        }
++        if ((config_.layer_idx == 0 || config_.layer_idx == 35) && kt_pcie_calls_ % 256 == 0) {
++          fprintf(stderr, "[kt-pcie-stat L%d] calls=%llu avg_g=%.2f avg_pcie=%.0fus avg_wait=%.0fus ema_cpu_hit=%.0fus/exp pinned=%d\n",
++                  config_.layer_idx, (unsigned long long)kt_pcie_calls_,
++                  (double)kt_pcie_exps_ / kt_pcie_calls_,
++                  kt_sum_pcie_us_ / kt_pcie_calls_, kt_sum_wait_us_ / kt_pcie_calls_,
++                  kt_ema_cpu_us_, (int)kt_ram_pinned_);
++        }
++      } else {
++        kt_pcie_was_fb = true;
++        kt_pcie_diag().record_fb(rc, config_.layer_idx, pcie_n, pcie_us, (int)config_.gate_type, (int)config_.up_type, (int)config_.down_type);
++        // Exact CPU fallback (e.g. during brief Triton cuModuleLoadData pause): never drop an expert!
++        for (int p = 0; p < pcie_n; ++p) {
++          int64_t eid = pcie_eids[p];
++          float ew = pcie_ws[p];
++          pool->do_work_stealing_job(
++              config_.intermediate_size / gu_block, nullptr,
++              [&](int ith) {
++                kt_mm(eid, 0, gu_block, 1, kt_rows(eid, 0, (size_t)ith * gu_block), gate_input_ptr, s_gate_output_[0] + ith * gu_block, gu_block);
++                kt_mm(eid, 1, gu_block, 1, kt_rows(eid, 1, (size_t)ith * gu_block), up_input_ptr, s_up_output_[0] + ith * gu_block, gu_block);
++                for (int i = ith * gu_block; i < (ith + 1) * gu_block; i++)
++                  s_intermediate_fp32_[0][i] = act_mul(s_gate_output_[0][i], s_up_output_[0][i]);
++                if (gu_block % dn_blck == 0)
++                  from_float(s_intermediate_fp32_[0] + ith * gu_block, s_down_input_[0] + (size_t)ith * gu_block * dn_tsize / dn_blck, gu_block, dn_vdt);
++              }, nullptr);
++          if (gu_block % dn_blck != 0) {
++            int nqb = config_.intermediate_size / dn_blck;
++            pool->do_work_stealing_job(nqb, nullptr, [&](int b) {
++              from_float(s_intermediate_fp32_[0] + (size_t)b * dn_blck, s_down_input_[0] + (size_t)b * dn_tsize, dn_blck, dn_vdt);
++            }, nullptr);
++          }
++          pool->do_work_stealing_job(
++              config_.hidden_size / dn_block, nullptr,
++              [&](int ith) {
++                kt_mm(eid, 2, dn_block, 1, kt_rows(eid, 2, (size_t)ith * dn_block), s_down_input_[0], s_down_output_[0] + ith * dn_block, dn_block);
++                for (int i = ith * dn_block; i < (ith + 1) * dn_block; i++)
++                  output[i] += s_down_output_[0][i] * ew;
++              }, nullptr);
++        }
++      }
++    }
++    if (kt_dyn_tracked) {
++      double join_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - kt_t_cpu_start).count();
++      kt_pcie_bandit().record(kt_dyn_key, pcie_n, join_us, kt_pcie_was_fb);
++    }
+     if (phase_.on) {
+       const uint64_t ph3 = phase_now();
+       phase_.n++; phase_.convert += ph1 - ph0; phase_.gate_up += ph2 - ph1; phase_.down += ph3 - ph2;
+@@ -1917,14 +2261,14 @@
+ #endif
+   }
+ 
+-  void forward(int qlen, int k, const int64_t* expert_ids, const float* weights, const void* input, void* output_in) {
++  void forward(int qlen, int k, const int64_t* expert_ids, const float* weights, const void* input, void* output_in, bool top_level = true) {
+     auto output = (float*)output_in;
+     if (qlen < config_.group_min_len) {
+       for (int i = 0; i < qlen; i++) {
+         forward_one(k, expert_ids + i * k, weights + i * k,
+                     (uint8_t*)input + i * config_.hidden_size * ggml_type_size((ggml_type)config_.hidden_type) /
+                                           ggml_blck_size((ggml_type)config_.hidden_type),
+-                    output + i * config_.hidden_size);
++                    output + i * config_.hidden_size, top_level && qlen == 1);
+         kt_cache_release();
+       }
+       return;
+@@ -1935,7 +2279,7 @@
+     forward(qlen - forward_len, k, expert_ids + forward_len * k, weights + forward_len * k,
+             (uint8_t*)input + forward_len * config_.hidden_size * ggml_type_size((ggml_type)config_.hidden_type) /
+                                   ggml_blck_size((ggml_type)config_.hidden_type),
+-            output + forward_len * config_.hidden_size);
++            output + forward_len * config_.hidden_size, false);
+   }
+ };
+ 

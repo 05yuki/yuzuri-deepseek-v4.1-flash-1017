@@ -1,0 +1,156 @@
+--- a/kt-kernel/operators/llamafile/moe.hpp
++++ b/kt-kernel/operators/llamafile/moe.hpp
+@@ -289,6 +289,7 @@
+     uint8_t* slot = nullptr;  // its slab slot (the three tensors carved from it), or malloc'd tensors
+     size_t slot_cls = 0;      // the slot's size class (0: the fixed slab)
+     uint8_t rep = 0;          // bit t set when tensor t has a repacked copy (kt_iq1mt)
++    uint8_t hit_cnt = 0;      // second-chance LFU counter for cache eviction
+     uint8_t* tdata[3] = {nullptr, nullptr, nullptr};  // the repacked copies
+     std::shared_ptr<std::atomic<int>> left;  // pieces of its reads not done yet (asynchronous acquire)
+     std::list<uint64_t>::iterator at;
+@@ -313,9 +314,9 @@
+     auto& fl = slab_cls[cls];
+     if (fl.empty()) {
+       void* blk = nullptr;
+-      if (posix_memalign(&blk, 4096, cls * 64) != 0) return nullptr;
+-      for (int i = 63; i >= 0; --i) fl.push_back((uint8_t*)blk + (size_t)i * cls);
+-      slab_slots += 64;
++      if (posix_memalign(&blk, 4096, cls * 16) != 0) return nullptr;
++      for (int i = 15; i >= 0; --i) fl.push_back((uint8_t*)blk + (size_t)i * cls);
++      slab_slots += 16;
+     }
+     uint8_t* sl = fl.back();
+     fl.pop_back();
+@@ -326,7 +327,7 @@
+     else slab_free.push_back(sl);
+   }
+   uint8_t* slab_take(size_t need) {
+-    if (repack_on()) return slab_take_cls(need);
++    if (!getenv("KT_GGUF_CACHE_SLOT_MIB")) return slab_take_cls(need);
+     if (slot_bytes == 0) {
+       const char* sm = getenv("KT_GGUF_CACHE_SLOT_MIB");
+       slot_bytes = sm ? (size_t)atof(sm) * (size_t(1) << 20) : (need * 5 / 4 + 4095) & ~size_t(4095);
+@@ -443,11 +444,11 @@
+     const size_t row_raw = n / (size_t)rows;
+     const int nb = (int)(row_raw / kt_iq1mt::RAW_BLOCK);
+     const size_t row_t = (size_t)nb * kt_iq1mt::T_BLOCK;
+-    const size_t raw_span = (n + 4095) & ~size_t(4095);
+     void* buf = at;
+-    if (!buf && posix_memalign(&buf, 4096, raw_span + (size_t)rows * row_t) != 0) return false;
+-    mem = data = (uint8_t*)buf;
+-    tdata = data + raw_span;
++    if (!buf && posix_memalign(&buf, 4096, (size_t)rows * row_t) != 0) return false;
++    mem = (uint8_t*)buf;
++    data = nullptr;
++    tdata = (uint8_t*)buf;
+     const uint64_t off0 = m->off + ((uintptr_t)src - m->lo);
+     static const size_t piece = [] {
+       const char* e = getenv("KT_GGUF_CACHE_PIECE_KIB");
+@@ -460,12 +461,10 @@
+       const uint64_t off = off0 + (uint64_t)r0 * row_raw;
+       const uint64_t lo = off & ~uint64_t(4095);
+       const size_t len = ((off + (size_t)(r1 - r0) * row_raw - lo) + 4095) & ~size_t(4095);
+-      uint8_t* rdst = data + (size_t)r0 * row_raw;
+       uint8_t* dst = tdata + (size_t)r0 * row_t;
+-      const size_t rbytes = (size_t)(r1 - r0) * row_raw;
+       const int fdd = m->fd_direct, fd = m->fd;
+       if (left) left->fetch_add(1, std::memory_order_relaxed);
+-      out.push_back([this, rdst, dst, rbytes, off, lo, len, r0, r1, nb, fdd, fd, left] {
++      out.push_back([this, dst, off, lo, len, r0, r1, nb, fdd, fd, left] {
+         void* tmp = nullptr;
+         if (posix_memalign(&tmp, 4096, len) == 0) {
+           size_t got = 0;
+@@ -476,7 +475,6 @@
+             got += size_t(r);
+           }
+           read_bytes.fetch_add(got, std::memory_order_relaxed);
+-          memcpy(rdst, (const uint8_t*)tmp + (off - lo), rbytes);
+           kt_iq1mt::repack_rows((const uint8_t*)tmp + (off - lo), dst, (size_t)(r1 - r0), nb);
+           free(tmp);
+         }
+@@ -489,18 +487,38 @@
+   void evict_for(size_t need) {
+     while (used + need > budget && !lru.empty()) {
+       bool freed = false;
++      auto fb = lru.end();
++      int scanned = 0;
+       for (auto it = lru.end(); it != lru.begin();) {
+         --it;
+         Entry& e = map[*it];
+         if (e.pins) continue;
+-        entry_free(e);
+-        used -= e.bytes;
+-        map.erase(*it);
+-        lru.erase(it);
+-        freed = true;
+-        break;
++        if (fb == lru.end()) fb = it;
++        if (e.hit_cnt == 0 || ++scanned >= 64) {
++          auto vic = (e.hit_cnt == 0) ? it : fb;
++          Entry& ve = map[*vic];
++          entry_free(ve);
++          used -= ve.bytes;
++          map.erase(*vic);
++          lru.erase(vic);
++          freed = true;
++          break;
++        }
++        e.hit_cnt >>= 1;
++        auto cur = it++;
++        lru.splice(lru.begin(), lru, cur);
++      }
++      if (!freed) {
++        if (fb != lru.end()) {
++          Entry& ve = map[*fb];
++          entry_free(ve);
++          used -= ve.bytes;
++          map.erase(*fb);
++          lru.erase(fb);
++          continue;
++        }
++        return;
+       }
+-      if (!freed) return;  // everything pinned: this forward needs more than the budget; it is let through
+     }
+   }
+ 
+@@ -519,7 +537,10 @@
+       auto f = map.find(key);
+       if (f != map.end()) {
+         Entry& e = f->second;
+-        if (keep) lru.splice(lru.begin(), lru, e.at);  // a wide forward leaves the decode order alone
++        if (keep) {
++          lru.splice(lru.begin(), lru, e.at);  // a wide forward leaves the decode order alone
++          if (e.hit_cnt < 15) e.hit_cnt++;
++        }
+         if (e.pins++ == 0) {}
+         for (int t = 0; t < 3; ++t) out[i][t] = (e.rep >> t) & 1 ? e.tdata[t] : e.data[t];
+         if (rep_out) rep_out[i] = e.rep;
+@@ -530,16 +551,16 @@
+       }
+       if (left) left[i] = nullptr;
+       if (rep_out) rep_out[i] = 0;
+-      // a repacked tensor keeps its raw rows and takes rows * nb * 76 bytes more
++      // a repacked tensor stores only its 76-byte kt_iq1mt rows (no duplicate raw copy)
+       size_t tb[3];
+       for (int t = 0; t < 3; ++t)
+-        tb[t] = rep_rows && rep_rows[t] > 0 ? ((bytes[t] + 4095) & ~size_t(4095)) + rep_bytes(bytes[t], rep_rows[t]) : bytes[t];
++        tb[t] = rep_rows && rep_rows[t] > 0 ? rep_bytes(bytes[t], rep_rows[t]) : bytes[t];
+       const size_t need = tb[0] + tb[1] + tb[2] + 3 * 8192;
+       Entry e;
+       if (keep) {
+         evict_for(need);
+         e.slot = slab_take(need);
+-        if (e.slot && repack_on()) e.slot_cls = slot_class(need);
++        if (e.slot && !getenv("KT_GGUF_CACHE_SLOT_MIB")) e.slot_cls = slot_class(need);
+       }
+       if (async) e.left = std::make_shared<std::atomic<int>>(0);
+       bool ok = true;
+@@ -629,6 +650,7 @@
+   if (f == c.map.end()) return 0;
+   KtExpertCache::Entry& e = f->second;
+   if (e.left && e.left->load(std::memory_order_acquire) > 0) return 0;  // its reads are still landing
++  if (!e.data[0] || !e.data[1] || !e.data[2]) return 0;
+   e.pins++;
+   for (int t = 0; t < 3; ++t) out[t] = (uintptr_t)e.data[t];
+   return 1;

@@ -36,8 +36,14 @@ _lib.row_store_open.argtypes = [C.c_char_p, U, U, U, U, C.c_int]
 _lib.row_store_open.restype = P
 _lib.row_store_open_fmt.argtypes = [C.c_char_p, U, U, U, U, C.c_int, U, U]
 _lib.row_store_open_fmt.restype = P
-# IQ4_NL rows (a GGUF's engram_embd): 8 blocks of fp16 d + 16 bytes of nibbles, low nibbles first
+# GGUF Engram row formats (dim=256):
+# - IQ4_NL (144 B): 8 blocks of fp16 d + 16 bytes of nibbles, low nibbles first
+# - Q3_K   (110 B): 1 super-block of 256 values (hmask[32] + qs[64] + scales[12] + fp16 d)
+# - Q2_K   ( 84 B): 1 super-block of 256 values (scales[16] + qs[64] + fp16 d + fp16 dmin)
 IQ4NL_ROW = 144
+Q3K_ROW = 110
+Q2K_ROW = 84
+GGUF_ROW_BYTES = {"IQ4_NL": IQ4NL_ROW, "Q3_K": Q3K_ROW, "Q2_K": Q2K_ROW}
 IQ4NL_VALUES = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
 _lib.row_store_range.argtypes = [P, U, U]
 _lib.row_store_stats.argtypes = [P, C.POINTER(U)]
@@ -277,14 +283,23 @@ def install(module):
         woff = int(meta.get("weight_offset", 0))
         soff = int(meta.get("scale_offset", meta["weight_bytes"]))
         assert meta["rows"] == num_embeddings, (meta["rows"], num_embeddings)
-        assert meta["dim"] == DIM and meta["block_size"] == BLOCK, meta
-        self._iq4nl = meta["weight_dtype"] == "IQ4_NL"
-        if self._iq4nl:
-            assert int(meta.get("row_bytes", IQ4NL_ROW)) == IQ4NL_ROW, meta
-            self._wb, self._sb = IQ4NL_ROW, 0
-        else:
-            assert meta["weight_dtype"] == "F8_E4M3" and meta["scale_dtype"] == "F8_E8M0", meta
+        assert meta["dim"] == DIM, meta
+        wdtype = meta["weight_dtype"]
+        if wdtype == "F8_E4M3" and meta.get("scale_dtype") == "F8_E8M0":
+            assert meta["block_size"] == BLOCK, meta
+            self._gguf_dtype = None
+            self._gguf_type_id = None
             self._wb, self._sb = DIM, SCALES
+        else:
+            # Any GGUF quantized or unquantized Engram row format (no hardcoded allowlist)
+            self._gguf_dtype = wdtype
+            self._gguf_type_id = meta.get("ggml_type")
+            if self._gguf_type_id is None and wdtype not in ("IQ4_NL", "Q3_K", "Q2_K", "BF16", "F16", "F32"):
+                from gguf import GGMLQuantizationType
+                self._gguf_type_id = int(GGMLQuantizationType[wdtype])
+            self._wb = int(meta.get("row_bytes", GGUF_ROW_BYTES.get(wdtype, 0)))
+            assert self._wb > 0, meta
+            self._sb = 0
         self._lut = {}
         n_layers = len(manifest["layers"])
 
@@ -396,28 +411,87 @@ def install(module):
         if err:
             raise RuntimeError(f"cudaLaunchHostFunc failed: {err}")
         dw[:count].copy_(w[:count], non_blocking=True)
-        if self._iq4nl:
+        if self._gguf_dtype is not None:
             out = self.new_rows(indices)
-            out.view(-1, DIM).copy_(self._iq4nl_rows(dw[:count]))
+            out.view(-1, DIM).copy_(self._gguf_rows(dw[:count]))
             return out
         ds[:count].copy_(s[:count], non_blocking=True)
         out = self.new_rows(indices)
         engram_gather(dw.data_ptr(), ds.data_ptr(), seq[:count], out.view(-1, DIM), DIM, BLOCK)
         return out
 
+    def _gguf_rows(self, raw):
+        if self._gguf_dtype == "IQ4_NL":
+            return self._iq4nl_rows(raw)
+        if self._gguf_dtype == "Q3_K":
+            return self._q3k_rows(raw)
+        if self._gguf_dtype == "Q2_K":
+            return self._q2k_rows(raw)
+        if self._gguf_dtype == "BF16":
+            return raw.contiguous().view(torch.bfloat16)
+        if self._gguf_dtype == "F16":
+            return raw.contiguous().view(torch.float16).to(torch.bfloat16)
+        if self._gguf_dtype == "F32":
+            return raw.contiguous().view(torch.float32).to(torch.bfloat16)
+        from sgl_kernel import ggml_dequantize
+        return ggml_dequantize(raw, int(self._gguf_type_id), raw.shape[0], DIM, torch.bfloat16)
+
     def _iq4nl_rows(self, raw):
         """[n, 144] IQ4_NL rows (on the GPU) -> [n, 256] bf16: d * kvalues[q] a block of 32, the block's 16
         bytes holding values j (low nibble) and j + 16 (high nibble), as llama.cpp's dequantize_row_iq4_nl."""
         dev = raw.device
-        lut = self._lut.get(dev)
+        lut = self._lut.get(("iq4nl", dev))
         if lut is None:
-            lut = self._lut[dev] = torch.tensor(IQ4NL_VALUES, dtype=torch.float32, device=dev)
+            lut = self._lut[("iq4nl", dev)] = torch.tensor(IQ4NL_VALUES, dtype=torch.float32, device=dev)
         n = raw.shape[0]
         b = raw.view(n, DIM // BLOCK, 2 + BLOCK // 2)
         d = b[:, :, :2].contiguous().view(torch.float16).float()
         q = b[:, :, 2:]
         idx = torch.cat([q & 15, q >> 4], dim=-1).long()
         return (lut[idx] * d).reshape(n, DIM).to(torch.bfloat16)
+
+    def _q3k_rows(self, raw):
+        """[n, 110] Q3_K rows (on the GPU) -> [n, 256] bf16, matching ggml's dequantize_row_q3_K."""
+        dev = raw.device
+        consts = self._lut.get(("q3k", dev))
+        if consts is None:
+            shifts = torch.tensor([0, 2, 4, 6], dtype=torch.uint8, device=dev).view(1, 1, 4, 1)
+            bits = torch.tensor([1, 2, 4, 8, 16, 32, 64, 128], dtype=torch.uint8, device=dev).view(1, 2, 4, 1)
+            consts = self._lut[("q3k", dev)] = (shifts, bits)
+        shifts, bits = consts
+        n = raw.shape[0]
+        hmask = raw[:, :32]
+        qs = raw[:, 32:96].view(n, 2, 32)
+        sc = raw[:, 96:108]
+        d = raw[:, 108:110].contiguous().view(torch.float16).float()
+        hi = sc[:, 8:12]
+        s0 = (sc[:, 0:4] & 0x0F) | ((hi & 0x03) << 4)
+        s1 = (sc[:, 4:8] & 0x0F) | (((hi >> 2) & 0x03) << 4)
+        s2 = ((sc[:, 0:4] >> 4) & 0x0F) | (((hi >> 4) & 0x03) << 4)
+        s3 = ((sc[:, 4:8] >> 4) & 0x0F) | (((hi >> 6) & 0x03) << 4)
+        scales = torch.cat([s0, s1, s2, s3], dim=1).to(torch.float32) - 32.0
+        q_low = ((qs.unsqueeze(2) >> shifts) & 3).to(torch.int8)
+        hbit = (hmask.view(n, 1, 1, 32) & bits) != 0
+        q3 = (q_low - torch.where(hbit, 0, 4)).to(torch.float32).reshape(n, 16, 16)
+        return (q3 * (d * scales).unsqueeze(-1)).reshape(n, DIM).to(torch.bfloat16)
+
+    def _q2k_rows(self, raw):
+        """[n, 84] Q2_K rows (on the GPU) -> [n, 256] bf16, matching ggml's dequantize_row_q2_K."""
+        dev = raw.device
+        shifts = self._lut.get(("q2k", dev))
+        if shifts is None:
+            shifts = self._lut[("q2k", dev)] = torch.tensor(
+                [0, 2, 4, 6], dtype=torch.uint8, device=dev
+            ).view(1, 1, 4, 1)
+        n = raw.shape[0]
+        sc_bytes = raw[:, :16]
+        qs = raw[:, 16:80].view(n, 2, 32)
+        d = raw[:, 80:82].contiguous().view(torch.float16).float()
+        dmin = raw[:, 82:84].contiguous().view(torch.float16).float()
+        sc = (sc_bytes & 0x0F).to(torch.float32)
+        m = (sc_bytes >> 4).to(torch.float32)
+        q = ((qs.unsqueeze(2) >> shifts) & 3).to(torch.float32).reshape(n, 16, 16)
+        return ((d * sc).unsqueeze(-1) * q - (dmin * m).unsqueeze(-1)).reshape(n, DIM).to(torch.bfloat16)
 
     def check_errors(self):
         st = _stats(self._store)
@@ -435,5 +509,8 @@ def install(module):
         raise TypeError(f"engram adapter: EngramEmbedding.__init__ takes {sorted(theirs - ours)}, the adapter does not")
     cls.__init__ = init
     cls._owned_rows = owned
+    cls._gguf_rows = _gguf_rows
     cls._iq4nl_rows = _iq4nl_rows
+    cls._q3k_rows = _q3k_rows
+    cls._q2k_rows = _q2k_rows
     cls.engram_stats = check_errors

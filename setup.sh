@@ -18,14 +18,17 @@ cd "$here"
 SGLANG_COMMIT=ab8a0456293370df15f28b1c916d36c84e315117
 KT_COMMIT=ca198c50de70abb6827ba6f573bb6671e54436e2
 YUZURI_REPO="${YUZURI_REPO:-https://github.com/05yuki/yuzuri.git}"
-YUZURI_COMMIT=d8a5b3d36bef893f9c5758db086c5c9a9bdf6553
+YUZURI_COMMIT=4d75f4f4534b76e929e8d12c120a5433b0c3d137
 sglang_patches=()
 for f in "$here"/patches/sglang-v41/[0-9][0-9]-*.patch; do sglang_patches+=("sglang-v41/$(basename "$f")"); done
 kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-cache.patch kt-kernel-gguf.patch
-            kt-llamafile-iq2xs.patch kt-llamafile-iquants.patch kt-llamafile-iq4lut.patch
+            kt-llamafile-iq2xs.patch kt-llamafile-iquants.patch kt-llamafile-iq4lut.patch kt-llamafile-mxfp4.patch
             kt-kernel-gguf-kernel-guard.patch kt-kernel-decode-tasks.patch kt-kernel-mxfp4-e8m0-arena.patch
             kt-kernel-nvfp4-scale-codes.patch kt-kernel-backend-by-launch.patch
-            kt-kernel-bf16-p12-arena.patch kt-kernel-bf16-mxfp4-prefill.patch)
+            kt-kernel-bf16-p12-arena.patch kt-kernel-bf16-mxfp4-prefill.patch
+            kt-llamafile-iq1mt-fast.patch kt-llamafile-iq1mt-ram.patch
+            kt-llamafile-forward-one.patch kt-llamafile-iqk-avx2-n1.patch
+            kt-gguf-cache-64g.patch kt-pcie-hybrid.patch)
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 mkdir -p third_party build state
 step() { printf '\n== %s\n' "$*"; }

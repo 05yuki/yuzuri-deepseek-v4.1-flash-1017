@@ -1,7 +1,7 @@
 # GGUF packs
 
 `serve.sh` also serves a GGUF pack of the model.
-The pack measured here is [ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF), the IQ2_XXS build with its Engram file.
+The packs measured here are [ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF) (IQ2_XXS + Engram IQ4_NL) and [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) (`IQ2_XXS-Engram-Q3_K`).
 The pack is served as it is: nothing is converted or re-quantized.
 
 ```
@@ -20,12 +20,13 @@ GGUF=<the same dir> ./serve.sh
 |---|---|---|
 | routed experts | IQ1_M, IQ2_XXS and IQ2_XS, by layer | 123 GiB |
 | shared experts | Q5_K | on the GPUs |
-| engram tables | IQ4_NL, one file | 103 GiB, read from the drive |
+| engram tables | IQ4_NL (1017) or Q3_K (1214), one file | ~86–103 GiB, read from the drive |
 
 ## How it is run
 
 - The routed experts run on the CPU in their GGUF blocks, through kt-kernel's LLAMAFILE backend.
 - Hot experts and the streamed prefill run on the GPUs in the same GGUF blocks, through llama.cpp's int8 kernels (MMQ).
+- On single-GPU launches (`tp=1`), **PCIe Hybrid (`pcie-hybrid`)** is enabled by default via a 16 MiB staging buffer (`patches/kt-pcie-hybrid.patch`), offloading a dynamic subset of CPU-routed experts over PCIe to the GPU in parallel with CPU decode. Set `KT_PCIE_HYBRID=0` or `--without pcie-hybrid` to disable it. See [pcie-hybrid.md](pcie-hybrid.md).
 - The context is 1,048,576 tokens on one GPU and on two.
 - On two GPUs each shared expert is whole on both ranks.
   Its down projection has 2,304 inputs, and half of that is not a whole number of 256-value GGUF blocks.
@@ -82,8 +83,22 @@ One request at a time, `tools/bench.py`.
 - On two GPUs the first of the four decode prompts measured 39.1 tok/s and the other three 58.3 to 62.4.
 - A node of 256 GB on this two-socket machine is not a single-socket machine with more RAM: compare only the GPU side.
 
+### DeepSeek-V4.1-Flash-1214 (`IQ2_XXS-Engram-Q3_K`, 1 GPU, 1 socket, 2026-12-17)
+
+Measured on 1× RTX 5070 Ti + 1 EPYC 7452 socket (251 GiB RAM, 30 CPU threads) with `tools/check.py` and `tools/nll.py`:
+
+| Metric | `KT_PCIE_HYBRID=0` | `pcie-hybrid` (default ON) |
+|---|---:|---:|
+| decode, Japanese prose (median of four prompts) | 45.8 tok/s | **50.2 tok/s (+9.6%)** |
+| prefill, 35,000 tokens (#2) | 1,581 tok/s | 1,573 tok/s |
+| prefill, 131,072 tokens | 1,839 tok/s | 1,827 tok/s |
+| long decode after 131,072 tokens | 33.4 tok/s | 32.9 tok/s |
+| NLL, served (24 pieces) | 0.9325 | 0.9325 |
+| error lines | 0 | 0 |
+
+- **64 GiB cgroup RAM limit:** Verified under a 64 GiB cgroup memory limit (`KT_GGUF_EXPERT_CACHE_GIB` auto-sized to 42 GiB, uncached experts streamed from NVMe). At 8 CPU threads, dynamic `pcie-hybrid` improved decode by **+16.4%** over `KT_PCIE_HYBRID=0`; opt-in `KT_PCIE_CACHE_PIN=1` was verified over 192 teacher-forced decode steps with zero DMA pin leaks (`pin_out=0`).
+
 ## Not covered
 
-- A memory limit below the socket (64 GB, 128 GB) has not been run with this repository.
 - The IQ1_M and IQ2_XS builds of the pack have not been run with this repository.
 - An 8 GB or SM75 GPU has not been run with this repository.

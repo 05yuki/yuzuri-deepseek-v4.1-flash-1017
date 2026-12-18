@@ -147,11 +147,11 @@ KtPcieJob make_dma_job(uint64_t layer, int64_t eid) {
 }  // namespace
 
 int main() {
-  // 1. Default OFF master gate
-  assert(!kt_pcie_hybrid_enabled());
+  // 1. Default-ON master gate (staging only) with opt-in pin / cache_pin OFF
+  assert(kt_pcie_hybrid_enabled());
   assert(!kt_pcie_pin_enabled());
   assert(!kt_pcie_cache_pin_enabled());
-  std::printf("[PASS] 1. default-OFF master gate disables hybrid, pin, cache_pin\n");
+  std::printf("[PASS] 1. default-ON master gate keeps pin and cache_pin opt-in OFF\n");
 
   // 2. ACTIVE <-> PAUSED transitions
   assert(kt_pcie_register(&mock_gpu_cb, 0) == true);

@@ -1,14 +1,14 @@
 # PCIe Hybrid CPU+GPU MoE Decode (`KT_PCIE_HYBRID`)
 
-`KT_PCIE_HYBRID` is an **opt-in** decode acceleration path (`patches/kt-pcie-hybrid.patch` on `kt-kernel`, paired with the CUDA/Python runner in Yuzuri's `kt_gguf_moe_multi.cu` and `kt_gguf_hot.py`) that offloads a subset of CPU-routed GGUF MoE experts over PCIe to the GPU in parallel with CPU MoE execution.
+`KT_PCIE_HYBRID` is a decode acceleration path (`patches/kt-pcie-hybrid.patch` on `kt-kernel`, paired with the CUDA/Python runner in Yuzuri's `kt_gguf_moe_multi.cu` and `kt_gguf_hot.py`) that offloads a subset of CPU-routed GGUF MoE experts over PCIe to the GPU in parallel with CPU MoE execution.
 
 ## Contracts
 
-### 1. Default OFF and Independent Opt-Ins
+### 1. Default ON with Independent Opt-In Pinning
 
-- `KT_PCIE_HYBRID` defaults to **OFF** (`os.environ.get("KT_PCIE_HYBRID", "0") == "1"`). When unset or `0`, no worker thread is spawned, no host memory is pinned, no CUDA staging or warmup runs, and no Triton hook is installed.
-- `KT_PCIE_PIN=1` (opt-in, gated on `KT_PCIE_HYBRID=1`) pins non-repacked RAM-resident expert arenas once at load time for zero-copy Direct DMA.
-- `KT_PCIE_CACHE_PIN=1` (independent opt-in, gated on `KT_PCIE_HYBRID=1`) allocates a contiguous pinned arena for the partial-RAM expert cache (`KT_GGUF_EXPERT_CACHE_GIB`; optional cap via `KT_PCIE_CACHE_PIN_GIB`). Because pinning locks host RAM up front and consumes GPU page-table VRAM (~2 MiB per GiB pinned), it remains strictly opt-in.
+- `KT_PCIE_HYBRID` defaults to **ON** (`os.environ.get("KT_PCIE_HYBRID", "1") != "0"`) for single-GPU GGUF launches (`world == 1`) via the 16 MiB staging path. Setting `KT_PCIE_HYBRID=0` or `--without pcie-hybrid` disables it with zero side effects (no worker thread, no host pinning, no CUDA staging or warmup, no Triton hook).
+- `KT_PCIE_PIN=1` (opt-in, default OFF, gated on `KT_PCIE_HYBRID != 0`) pins non-repacked RAM-resident expert arenas once at load time for zero-copy Direct DMA.
+- `KT_PCIE_CACHE_PIN=1` (independent opt-in, default OFF, gated on `KT_PCIE_HYBRID != 0`) allocates a contiguous pinned arena for the partial-RAM expert cache (`KT_GGUF_EXPERT_CACHE_GIB`; optional cap via `KT_PCIE_CACHE_PIN_GIB`). Because pinning locks host RAM up front and consumes GPU page-table VRAM (~2 MiB per GiB pinned), it remains strictly opt-in.
 
 ### 2. Callback ABI and Return Codes (`rc = 0, -1 .. -6`)
 

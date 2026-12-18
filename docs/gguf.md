@@ -96,7 +96,20 @@ Measured on 1× RTX 5070 Ti + 1 EPYC 7452 socket (251 GiB RAM, 30 CPU threads) w
 | NLL, served (24 pieces) | 0.9325 | 0.9325 |
 | error lines | 0 | 0 |
 
-- **64 GiB cgroup RAM limit:** Verified under a 64 GiB cgroup memory limit (`KT_GGUF_EXPERT_CACHE_GIB` auto-sized to 42 GiB, uncached experts streamed from NVMe). At 8 CPU threads, dynamic `pcie-hybrid` improved decode by **+16.4%** over `KT_PCIE_HYBRID=0`; opt-in `KT_PCIE_CACHE_PIN=1` was verified over 192 teacher-forced decode steps with zero DMA pin leaks (`pin_out=0`).
+### 64 GB RAM (`MemoryMax=64G` cgroup, 1 GPU, 1 socket)
+
+Verified under a strict 64 GiB cgroup memory limit (`KT_GGUF_EXPERT_CACHE_GIB` auto-sized to 42 GiB, ~89% RAM cache hit, uncached experts streamed from NVMe, Pass 5–8 steady-state decode):
+
+| Setting (`MemoryMax=64G`, 1 GPU, 1 socket) | Hot slots | Cache hit | Decode mean (median) | vs `KT_PCIE_HYBRID=0` |
+|---|---:|---:|---:|---:|
+| 30 threads, `KT_PCIE_HYBRID=0` | 950 | 89.4% | 30.97 (31.19) tok/s | baseline |
+| 30 threads, `pcie-hybrid` (default ON, staging) | 949 | 88.9% | 30.71 (29.77) tok/s | −0.8% (auto-retreats) |
+| 30 threads, `KT_PCIE_CACHE_PIN=1` (Direct DMA) | 939 | 89.0% | 29.98 (29.68) tok/s | −3.2% (auto-retreats) |
+| 8 threads, `KT_PCIE_HYBRID=0` | 950 | 89.1% | 17.98 (18.12) tok/s | baseline |
+| 8 threads, `pcie-hybrid` (default ON, staging) | 949 | 88.5% | **19.91 (20.05) tok/s** | **+10.7%** |
+| 8 threads, `KT_PCIE_CACHE_PIN=1` (Direct DMA) | 939 | 88.8% | **20.26 tok/s** | **+12.7%** |
+
+Opt-in `KT_PCIE_CACHE_PIN=1` was verified over 192 teacher-forced decode steps with zero DMA pin leaks (`pin_out=0`).
 
 ## Not covered
 

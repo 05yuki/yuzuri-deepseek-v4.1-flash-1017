@@ -29,6 +29,8 @@ See [software versions](docs/requirements.md#software) and the individual report
 
 **GGUF (`IQ2_XXS-Engram-Q3_K`, 1 GPU, 1 socket, PCIe Hybrid ON by default):** Verified live on 1× RTX 5070 Ti + 1 EPYC 7452 socket (2026-12-17, `GGUF=/path/to/IQ2_XXS-Engram-Q3_K ./serve.sh`): 4-prompt Japanese prose decode median **50.2 tok/s** (**+9.6%** over 45.8 tok/s with `KT_PCIE_HYBRID=0`, and >2× faster than 1-socket MXFP4), 35K prefill **1,573 tok/s**, 131K prefill **1,827 tok/s**, 131K long decode **32.9 tok/s**, served NLL **0.9325** (0 errors). See [docs/pcie-hybrid.md](docs/pcie-hybrid.md).
 
+**64 GB RAM (`MemoryMax=64G` cgroup, 1 GPU, 1 socket, GGUF `42 GiB` auto-sized expert cache, ~89% RAM cache hit, Pass 5–8 steady-state):** At 30 CPU threads: **30.7 tok/s** mean (median **29.8 tok/s**, `KT_PCIE_HYBRID=1` auto-retreating on fast CPU; **31.0 tok/s** mean / **31.2 tok/s** median with `KT_PCIE_HYBRID=0`). At 8 CPU threads (simulating a consumer 8-core CPU): **19.9 tok/s** (**+10.7%** over 18.0 tok/s with `KT_PCIE_HYBRID=0`), and **20.3 tok/s** (**+12.7%**) with opt-in `KT_PCIE_CACHE_PIN=1` Direct DMA (0 DMA pin leaks across 192 teacher-forced decode steps). See [docs/gguf.md](docs/gguf.md).
+
 - The 35K prefill row uses the second of two distinct random prompts.
 - The separate prefix cache test repeats one 35,000-token prompt. Each configuration reused 34,816 tokens.
 - The single-socket run used `numactl -N 0 -m 0` on the same dual-socket host (32 cores, 251 GiB).

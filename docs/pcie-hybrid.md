@@ -1,6 +1,8 @@
 # PCIe Hybrid CPU+GPU MoE Decode (`KT_PCIE_HYBRID`)
 
-`KT_PCIE_HYBRID` is a decode acceleration path (`patches/kt-pcie-hybrid.patch` on `kt-kernel`, paired with the CUDA/Python runner in Yuzuri's `kt_gguf_moe_multi.cu` and `kt_gguf_hot.py`) that offloads a subset of CPU-routed GGUF MoE experts over PCIe to the GPU in parallel with CPU MoE execution.
+**Why this exists (Bottleneck):** During single-GPU GGUF decode (`IQ2_XXS` / `IQ3_S`), the GPU finishes its hot experts quickly and sits idle waiting on `cuStreamWaitValue32` while the CPU dequantizes and executes the remaining 6–8 routed experts serially. `KT_PCIE_HYBRID` eliminates that idle wait by offloading a dynamic subset (`g`) of CPU-routed experts over PCIe to the GPU in parallel with CPU MoE execution (`patches/kt-pcie-hybrid.patch` on `kt-kernel`, paired with Yuzuri's `kt_gguf_moe_multi.cu` and `kt_gguf_hot.py`).
+
+![PCIe Hybrid CPU+GPU Parallel Decode](media/pcie-hybrid.webp)
 
 ## Contracts
 

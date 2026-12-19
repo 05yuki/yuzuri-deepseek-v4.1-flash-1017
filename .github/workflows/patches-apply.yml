@@ -1,6 +1,6 @@
 name: patches apply
 
-# Do the patches still apply to their pinned upstream commits, and is the pinned Yuzuri commit still there?
+# Do the patches still apply to their pinned upstream commits, and does the configured Yuzuri ref fetch cleanly?
 # Fetches only those commits (no GPU, no build), every push and pull request and once a week.
 on:
   push:
@@ -19,15 +19,14 @@ jobs:
         run: |
           echo "SGLANG_COMMIT=$(sed -n 's/^SGLANG_COMMIT=\([0-9a-f]*\).*/\1/p' setup.sh)" >> "$GITHUB_ENV"
           echo "KT_COMMIT=$(sed -n 's/^KT_COMMIT=\([0-9a-f]*\).*/\1/p' setup.sh)" >> "$GITHUB_ENV"
-          echo "YUZURI_COMMIT=$(sed -n 's/^YUZURI_COMMIT=\([0-9a-f]*\).*/\1/p' setup.sh)" >> "$GITHUB_ENV"
+          echo "YUZURI_REF=$(sed -n 's/^YUZURI_REF=.*:-\([^}"]*\).*/\1/p' setup.sh)" >> "$GITHUB_ENV"
 
       - name: docs match setup.sh pins
         run: |
           sgl_short="${SGLANG_COMMIT:0:8}"
           kt_short="${KT_COMMIT:0:7}"
-          yz_short="${YUZURI_COMMIT:0:7}"
-          grep -Fq "The current recipe pins Yuzuri \`$yz_short\`." README.md
-          grep -Fq "| Yuzuri | \`$yz_short\` of" README.md
+          grep -Fq "The current recipe tracks [05yuki/yuzuri](https://github.com/05yuki/yuzuri) \`$YUZURI_REF\` automatically" README.md
+          grep -Fq "| Yuzuri | \`$YUZURI_REF\` of [05yuki/yuzuri]" README.md
           grep -Fq "| SGLang | main at \`$sgl_short\`" README.md
           grep -Fq "| kt-kernel | KTransformers \`$kt_short\`" README.md
 
@@ -53,9 +52,8 @@ jobs:
       - name: yuzuri
         run: |
           git init -q yuzuri && cd yuzuri
-          git fetch -q --depth 1 https://github.com/05yuki/yuzuri.git "$YUZURI_COMMIT"
+          git fetch -q --depth 1 https://github.com/05yuki/yuzuri.git "$YUZURI_REF"
           git checkout -q FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$YUZURI_COMMIT"
           test -f setup.sh && test -f tools/serve.py
 
       - name: ktransformers and its llama.cpp

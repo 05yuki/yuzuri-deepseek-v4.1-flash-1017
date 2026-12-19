@@ -15,4 +15,4 @@ fetches with llama.cpp's LICENSE. The MIT terms apply to those files.
 The patches under patches/ modify sgl-project/sglang (commit ab8a0456) and
 kvcache-ai/ktransformers (kt-kernel, commit ca198c5), both Apache-2.0.
 
-setup.sh fetches Yuzuri (https://github.com/05yuki/yuzuri, Apache-2.0) at a pinned commit.
+setup.sh fetches Yuzuri (https://github.com/05yuki/yuzuri, Apache-2.0) automatically (default: main).

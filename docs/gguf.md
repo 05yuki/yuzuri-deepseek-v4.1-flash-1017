@@ -96,6 +96,17 @@ Measured on 1× RTX 5070 Ti + 1 EPYC 7452 socket (251 GiB RAM, 30 CPU threads) w
 | NLL, served (24 pieces) | 0.9325 | 0.9325 |
 | error lines | 0 | 0 |
 
+### RAM scaling ladder (256 / 128 / 64 GB, 1 GPU, 1 socket, 2026-12-19)
+
+Measured on `DeepSeek-V4.1-Flash-1214` (`IQ2_XXS-Engram-Q3_K`) under `numactl -N 0 -m 0` (1 EPYC 7452 socket, 8-channel DDR4, 1× RTX 5070 Ti, 1M context, fixed `hot=0` default, `pcie-hybrid` ON) with `systemd-run --user --scope -p MemoryMax=...`. Every row below passed answer, parallel tool-call, 35K prefix-cache reuse (34,816 cached), `first-token-check.py` (10/10), and 24-piece NLL with 0 errors:
+
+| RAM budget (1 socket, 8ch) | First-lend hot slots | Decode (before / after) | 35K prefill | 131K prefill | 131K decode | Prefix cache (first -> repeat) | Mean NLL |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 512 GB (2 sockets, TP=1) | 976 | 50.6 / 49.0 tok/s | 1,575 tok/s | 1,211 tok/s | 33.1 tok/s | 34.6 s -> 2.8 s | 0.9338 |
+| 256 GB (1 socket) | 984 | 49.3 / 49.3 tok/s | 1,573 tok/s | 1,334 tok/s | 32.5 tok/s | 25.4 s -> 2.8 s | 0.9311 |
+| 128 GB (`MemoryMax=128G`) | 984 | 39.6 / 32.2 tok/s | 2,234 tok/s | 1,882 tok/s | 24.6 tok/s | 20.5 s -> 5.2 s | 0.9317 |
+| 64 GB (`MemoryMax=64G`) | 984 | 27.3 / 27.7 tok/s | 1,479 tok/s | 1,173 tok/s | 16.0 tok/s | 26.7 s -> 7.6 s | 0.9321 |
+
 ### 64 GB RAM (`MemoryMax=64G` cgroup, 1 GPU, 1 socket)
 
 Verified under a strict 64 GiB cgroup memory limit (`KT_GGUF_EXPERT_CACHE_GIB` auto-sized to 42 GiB, ~89% RAM cache hit, uncached experts streamed from NVMe, Pass 5–8 steady-state decode):

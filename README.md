@@ -11,7 +11,7 @@ The December 5, 2026 reports cover one request at a time on two EPYC 7452 CPUs, 
 The checkpoint was on a WD Blue SN5100 2 TB NVMe drive.
 
 **Measured versions:** recipe `092f175`, SGLang `ab8a0456` and Yuzuri `dfeacb8-dirty` (local changes).
-The current recipe pins Yuzuri `09cd7c4`.
+The current recipe tracks [05yuki/yuzuri](https://github.com/05yuki/yuzuri) `main` automatically (`YUZURI_REF`).
 See [software versions](docs/requirements.md#software) and the individual reports below.
 
 | Metric | [2 GPUs, both sockets](reports/2026-12-05-two-gpus.md) | [1 GPU, both sockets](reports/2026-12-05-one-gpu.md) | [1 GPU, one socket](reports/2026-12-05-one-socket.md) |
@@ -25,9 +25,19 @@ See [software versions](docs/requirements.md#software) and the individual report
 | NLL, served | 0.7149 | 0.7206 | 0.7183 |
 | NLL, served minus reference | -0.0037 (SE 0.0042) | +0.0021 (SE 0.0038) | -0.0002 (SE 0.0040) |
 
-**DeepSeek-V4.1-Flash-1214 (drop-in):** `1214` shares byte-identical `config.json`, `inference/model.py`, `inference/kernel.py`, and `tokenizer_config.json` with `1017` and runs unchanged with `MODEL=/path/to/DeepSeek-V4.1-Flash-1214 ./serve.sh`. Verified live on 2× RTX 5070 Ti (2026-12-14, local Yuzuri build): 4-prompt Japanese prose decode median **56.8 tok/s** (warm **60.0–65.1 tok/s**), 40K prefill **11.5 s (3,492 tok/s)**, and parallel tool calling (2 concurrent calls in one turn).
+**DeepSeek-V4.1-Flash-1214 (drop-in, fixed `hot=0` default, 2026-12-19 qualification pass):** `1214` shares byte-identical `config.json`, `inference/model.py`, `inference/kernel.py`, and `tokenizer_config.json` with `1017` and runs unchanged with `MODEL=/path/to/DeepSeek-V4.1-Flash-1214 ./serve.sh` (or `GGUF=... ./serve.sh` for `IQ2_XXS-Engram-Q3_K`). All 7 configurations below ran with 1,048,576-token context, `KT_KV_HOT_LEND=1` (fixed `hot=0`, dynamic hot slots), and 0 server errors:
 
-**GGUF (`IQ2_XXS-Engram-Q3_K`, 1 GPU, 1 socket, PCIe Hybrid ON by default):** Verified live on 1× RTX 5070 Ti + 1 EPYC 7452 socket (2026-12-17, `GGUF=/path/to/IQ2_XXS-Engram-Q3_K ./serve.sh`): 4-prompt Japanese prose decode median **50.2 tok/s** (**+9.6%** over 45.8 tok/s with `KT_PCIE_HYBRID=0`, and >2× faster than 1-socket MXFP4), 35K prefill **1,573 tok/s**, 131K prefill **1,827 tok/s**, 131K long decode **32.9 tok/s**, served NLL **0.9325** (0 errors). See [docs/pcie-hybrid.md](docs/pcie-hybrid.md).
+| Config (`DeepSeek-V4.1-Flash-1214`) | RAM / Topology | Decode | 35K prefill | 131K prefill | 131K decode | Mean NLL | Qualification |
+|---|---|---:|---:|---:|---:|---:|---|
+| MXFP4 TP=2 | 512 GB, 2 sockets, 2× GPU | 61.9 / 61.9 tok/s | 3,576 tok/s | 3,887 tok/s | 43.1 tok/s | 0.6916 (`-0.0015`) | **all PASS** |
+| MXFP4 TP=1 (1-socket) | 256 GB, 1 socket, 1× GPU | 26.1 / 27.5 tok/s | 1,131 tok/s | 1,026 tok/s | 18.5 tok/s | 0.6919 (`-0.0012`) | **all PASS** |
+| GGUF `IQ2_XXS` TP=2 | 512 GB, 2 sockets, 2× GPU | 73.4 / 75.4 tok/s | 2,442 tok/s | 2,523 tok/s | 49.6 tok/s | 0.9334 | **all PASS** |
+| GGUF `IQ2_XXS` TP=1 | 512 GB, 2 sockets, 1× GPU | 50.6 / 49.0 tok/s | 1,575 tok/s | 1,211 tok/s | 33.1 tok/s | 0.9338 | **all PASS** |
+| GGUF `IQ2_XXS` 1-socket (256 GB) | 256 GB, 1 socket (8ch), 1× GPU | 49.3 / 49.3 tok/s | 1,573 tok/s | 1,334 tok/s | 32.5 tok/s | 0.9311 | **all PASS** |
+| GGUF `IQ2_XXS` 1-socket (128 GB) | 128 GB cgroup (8ch), 1× GPU | 39.6 / 32.2 tok/s | 2,234 tok/s | 1,882 tok/s | 24.6 tok/s | 0.9317 | **all PASS** |
+| GGUF `IQ2_XXS` 1-socket (64 GB) | 64 GB cgroup (8ch), 1× GPU | 27.3 / 27.7 tok/s | 1,479 tok/s | 1,173 tok/s | 16.0 tok/s | 0.9321 | **all PASS** |
+
+All 7 configurations passed answer, parallel tool-call, 35K prefix-cache reuse (34,816 cached), `first-token-check.py` (10/10), and 24-piece NLL (MXFP4 within ±0.0015 nats of reference) with 0 errors. Decode shows `before / after` the 35K/131K prompt sweep. See [docs/gguf.md](docs/gguf.md) and [docs/pcie-hybrid.md](docs/pcie-hybrid.md).
 
 **64 GB RAM (`MemoryMax=64G` cgroup, 1 GPU, 1 socket, GGUF `42 GiB` auto-sized expert cache, ~89% RAM cache hit, Pass 5–8 steady-state):** At 30 CPU threads: **30.7 tok/s** mean (median **29.8 tok/s**, `KT_PCIE_HYBRID=1` auto-retreating on fast CPU; **31.0 tok/s** mean / **31.2 tok/s** median with `KT_PCIE_HYBRID=0`). At 8 CPU threads (simulating a consumer 8-core CPU): **19.9 tok/s** (**+10.7%** over 18.0 tok/s with `KT_PCIE_HYBRID=0`), and **20.3 tok/s** (**+12.7%**) with opt-in `KT_PCIE_CACHE_PIN=1` Direct DMA (0 DMA pin leaks across 192 teacher-forced decode steps). See [docs/gguf.md](docs/gguf.md).
 
@@ -140,7 +150,7 @@ Only one drive was tested. See [storage observations](docs/requirements.md#disk)
 |---|---|
 | SGLang | main at `ab8a0456`, with `patches/sglang-v41/` (six patches) |
 | kt-kernel | KTransformers `ca198c5`, with `patches/kt-*.patch` |
-| Yuzuri | `09cd7c4` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched by `setup.sh` |
+| Yuzuri | `main` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched automatically by `setup.sh` |
 | engram row store | `engram-adapter/`, built by `setup.sh` |
 
 The [six SGLang patches](docs/patches.md) cover attention, KV layouts, engram prefetch, FP8 projections and GGUF loading.

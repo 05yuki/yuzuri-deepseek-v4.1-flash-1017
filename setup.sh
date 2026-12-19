@@ -8,7 +8,7 @@
 # 2. kt-kernel at KT_COMMIT with patches/kt-*.patch, built here, or the wheel of a PREBUILT archive;
 # 3. a Python 3.12 venv (.venv) from requirements.txt;
 # 4. the engram row store (engram-adapter/librow_store.so);
-# 5. Yuzuri at YUZURI_COMMIT (third_party/yuzuri), attached to the venv by its own setup.sh --package.
+# 5. Yuzuri at YUZURI_REF (default: main, third_party/yuzuri), attached to the venv by its own setup.sh --package.
 # Re-running skips the finished steps. PREBUILT is the archive on this repository's release page
 # (kt-kernel and the MMQ kernels, built); without it kt-kernel's CMake
 # build needs a system CUDA 13 toolkit.
@@ -18,7 +18,7 @@ cd "$here"
 SGLANG_COMMIT=ab8a0456293370df15f28b1c916d36c84e315117
 KT_COMMIT=ca198c50de70abb6827ba6f573bb6671e54436e2
 YUZURI_REPO="${YUZURI_REPO:-https://github.com/05yuki/yuzuri.git}"
-YUZURI_COMMIT=09cd7c4f7374da2a61941955974ecab5cfde06f1
+YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-main}}"
 sglang_patches=()
 for f in "$here"/patches/sglang-v41/[0-9][0-9]-*.patch; do sglang_patches+=("sglang-v41/$(basename "$f")"); done
 kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-cache.patch kt-kernel-gguf.patch
@@ -201,14 +201,17 @@ elif [[ ! -f engram-adapter/librow_store.so || engram-adapter/row_store.cpp -nt 
   g++ -O2 -std=c++17 -shared -fPIC -pthread engram-adapter/row_store.cpp -o engram-adapter/librow_store.so
 fi
 
-step "Yuzuri @ ${YUZURI_COMMIT:0:7} (third_party/yuzuri)"
+step "Yuzuri @ ${YUZURI_REF} (third_party/yuzuri)"
 if [[ ! -d third_party/yuzuri/.git ]]; then
   git clone --quiet "$YUZURI_REPO" third_party/yuzuri
 fi
-if [[ "$(git -C third_party/yuzuri rev-parse HEAD)" != "$YUZURI_COMMIT" ]]; then
-  git -C third_party/yuzuri cat-file -e "$YUZURI_COMMIT^{commit}" 2>/dev/null || git -C third_party/yuzuri fetch --quiet origin
-  git -C third_party/yuzuri checkout --quiet --detach "$YUZURI_COMMIT"
+if git -C third_party/yuzuri fetch --quiet origin "$YUZURI_REF" 2>/dev/null; then
+  git -C third_party/yuzuri checkout --quiet --detach FETCH_HEAD
+else
+  git -C third_party/yuzuri fetch --quiet origin
+  git -C third_party/yuzuri checkout --quiet --detach "$YUZURI_REF"
 fi
+echo "Yuzuri: $(git -C third_party/yuzuri rev-parse --short HEAD) ($YUZURI_REF)"
 # The streamed prefill multiplies the MXFP4 experts with llama.cpp's MMQ, a torch extension. The archive has
 # it built for the common GPU archs (serve.sh hands it over); otherwise its llama.cpp sources are fetched,
 # patched and checked here (lib/llama-mmq.sh) and given to Yuzuri, which builds the extension at the first launch.

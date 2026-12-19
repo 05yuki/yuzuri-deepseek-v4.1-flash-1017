@@ -75,6 +75,6 @@ Without one, `lib/llama-mmq.sh` fetches 33 files of llama.cpp at `23b0202`, appl
 
 ## Yuzuri
 
-`setup.sh` clones [Yuzuri](https://github.com/05yuki/yuzuri) at the commit pinned in `YUZURI_COMMIT` into `third_party/yuzuri` and runs its `setup.sh --package .venv`.
+`setup.sh` fetches [Yuzuri](https://github.com/05yuki/yuzuri) at `YUZURI_REF` (default: `main`) into `third_party/yuzuri` and runs its `setup.sh --package .venv`.
 Yuzuri attaches to SGLang at startup through hooks and changes no file of the SGLang tree.
 The server log lists each hook as on or off.

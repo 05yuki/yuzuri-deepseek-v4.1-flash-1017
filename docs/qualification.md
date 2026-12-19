@@ -61,7 +61,7 @@ Reports from other GPUs, CPUs and drives are welcome as an issue or a pull reque
 The CI job "patches apply" runs on each push and once a week, without a GPU.
 
 - Every patch applies to its pinned commit.
-- The pinned Yuzuri commit exists.
+- The configured Yuzuri ref (`main` by default) fetches cleanly and provides `setup.sh` and `tools/serve.py`.
 - The llama.cpp MMQ sources are fetched, patched and checked byte for byte.
 - `tools/test_sm89_dispatch.py` checks the SM89 dispatch on the CPU.
 - Every script parses.

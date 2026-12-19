@@ -173,7 +173,7 @@ checkout() { # dir pin-variable length [--dirty]
   else echo "$head, setup.sh pins $pin"; fi
 }
 sglang="$(checkout sglang SGLANG_COMMIT 8)"
-yuzuri="$(checkout yuzuri YUZURI_COMMIT 7 --dirty)"
+yuzuri="$(git -C "$here/third_party/yuzuri" describe --always --abbrev=7 --exclude='*' --dirty 2>/dev/null || echo "third_party/yuzuri is not a git checkout")"
 index_sha="$(sha256sum "$src/model.safetensors.index.json" 2>/dev/null | cut -c1-12)"
 
 {

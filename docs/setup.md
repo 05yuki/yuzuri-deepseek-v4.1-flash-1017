@@ -12,7 +12,7 @@
 4. Selects a compatible CUDA 13 toolkit or assembles one from NVIDIA wheels under `build/`. See [toolkit selection](requirements.md#software).
 5. Builds kt-kernel for this CPU and the visible GPUs' compute capability, or installs the wheel of a prebuilt archive.
 6. Builds or installs the engram row store, `engram-adapter/librow_store.so`.
-7. Clones Yuzuri at the commit pinned in `YUZURI_COMMIT` into `third_party/yuzuri` and attaches it to the venv (`setup.sh --package`).
+7. Fetches [Yuzuri](https://github.com/05yuki/yuzuri) at `YUZURI_REF` (default: `main`) into `third_party/yuzuri` and attaches it to the venv (`setup.sh --package`).
 8. With `MODEL` set, writes the engram manifest from the checkpoint's headers (`state/engram-<model>/engram-manifest.json`).
 9. With `GGUF` set, writes the pack's config directory and its engram manifest under `state/gguf-<pack>/` ([gguf.md](gguf.md)).
 10. Runs the test of the attention-output FP8 kernel on this GPU.
@@ -33,6 +33,7 @@
 | `PREBUILT` | A prebuilt archive or its unpacked directory (below). |
 | `CUDA_HOME` | The system toolkit, default `/usr/local/cuda`. |
 | `CUDA_WHEELS=0` | Forbids the download of NVIDIA's toolkit wheels. |
+| `YUZURI_REF` | Git branch, tag or commit of Yuzuri to fetch (default `main`; `YUZURI_COMMIT` is also accepted as an alias). |
 | `KT_CUDA_ARCHS` | kt-kernel's GPU archs, default the visible GPUs' compute capability. |
 | `CPUINFER_CPU_INSTRUCT` | kt-kernel's CPU target, default `NATIVE` (this machine's ISA). |
 | `YUZURI_REPO` | Where Yuzuri is cloned from. |

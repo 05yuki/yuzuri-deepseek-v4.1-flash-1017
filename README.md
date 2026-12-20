@@ -31,7 +31,7 @@ See [software versions](docs/requirements.md#software) and the individual report
 |---|---|---:|---:|---:|---:|---:|---|
 | MXFP4 TP=2 | 512 GB, 2 sockets, 2× GPU | 61.9 / 61.9 tok/s | 3,576 tok/s | 3,887 tok/s | 43.1 tok/s | 0.6916 (`-0.0015`) | **all PASS** |
 | MXFP4 TP=1 (1-socket) | 256 GB, 1 socket, 1× GPU | 26.1 / 27.5 tok/s | 1,131 tok/s | 1,026 tok/s | 18.5 tok/s | 0.6919 (`-0.0012`) | **all PASS** |
-| GGUF `IQ2_XXS` TP=2 | 512 GB, 2 sockets, 2× GPU | 73.4 / 75.4 tok/s | 2,442 tok/s | 2,523 tok/s | 49.6 tok/s | 0.9334 | **all PASS** |
+| GGUF `IQ2_XXS` TP=2 | 512 GB, 2 sockets, 2× GPU | 76.8 / 75.4 tok/s | 3,488 tok/s | 3,498 tok/s | 51.4 tok/s | 0.9334 | **all PASS** |
 | GGUF `IQ2_XXS` TP=1 | 512 GB, 2 sockets, 1× GPU | 50.6 / 49.0 tok/s | 1,575 tok/s | 1,211 tok/s | 33.1 tok/s | 0.9338 | **all PASS** |
 | GGUF `IQ2_XXS` 1-socket (256 GB) | 256 GB, 1 socket (8ch), 1× GPU | 49.3 / 49.3 tok/s | 1,573 tok/s | 1,334 tok/s | 32.5 tok/s | 0.9311 | **all PASS** |
 | GGUF `IQ2_XXS` 1-socket (128 GB) | 128 GB cgroup (8ch), 1× GPU | 39.6 / 32.2 tok/s | 2,234 tok/s | 1,882 tok/s | 24.6 tok/s | 0.9317 | **all PASS** |

@@ -113,85 +113,9 @@ export SGLANG_MXFP4_MOE_FP32="${SGLANG_MXFP4_MOE_FP32:-1}"
 # On a 1-socket (~256 GiB) host where the 269 GiB experts run from kt-kernel's expert cache, keep
 # more RAM for cached experts by defaulting to 4 GiB Engram cache and no duplicate HiCache
 # (Yuzuri's host KV already holds the full 1M context in host RAM). Explicit env vars still override.
-avail_ram_gib="$("$python" -c '
-import ctypes, os, re
-nodes = None
-try:
-    libc = ctypes.CDLL(None, use_errno=True)
-    mode = ctypes.c_int(0)
-    mask = (ctypes.c_ulong * 16)()
-    nr = {"x86_64": 239, "aarch64": 236}.get(os.uname().machine)
-    if nr and libc.syscall(nr, ctypes.byref(mode), mask, ctypes.c_ulong(16 * 8 * ctypes.sizeof(ctypes.c_ulong)),
-                           ctypes.c_void_p(0), ctypes.c_ulong(0)) == 0 and mode.value == 2:
-        bits = 8 * ctypes.sizeof(ctypes.c_ulong)
-        nodes = {i * bits + b for i, w in enumerate(mask) for b in range(bits) if w >> b & 1}
-except Exception:
-    nodes = None
-if not nodes:
-    try:
-        for ln in open("/proc/self/status"):
-            if ln.startswith("Mems_allowed_list:"):
-                s = ln.split(":", 1)[1].strip()
-                nodes = set()
-                for part in s.split(","):
-                    if "-" in part:
-                        a, b = part.split("-", 1)
-                        nodes.update(range(int(a), int(b) + 1))
-                    elif part:
-                        nodes.add(int(part))
-                break
-    except OSError:
-        pass
-total_kb = 0
-if nodes:
-    for n in sorted(nodes):
-        p = f"/sys/devices/system/node/node{n}/meminfo"
-        try:
-            for ln in open(p):
-                if "MemTotal:" in ln:
-                    total_kb += int(re.findall(r"\d+", ln)[-1])
-                    break
-        except OSError:
-            pass
-if not total_kb:
-    try:
-        for ln in open("/proc/meminfo"):
-            if ln.startswith("MemTotal:"):
-                total_kb = int(re.findall(r"\d+", ln)[-1])
-                break
-    except OSError:
-        pass
-try:
-    cg_rel = ""
-    for ln in open("/proc/self/cgroup"):
-        parts = ln.strip().split(":", 2)
-        if len(parts) == 3 and parts[0] == "0":
-            cg_rel = parts[2].lstrip("/")
-            break
-    cur = os.path.join("/sys/fs/cgroup", cg_rel)
-    while True:
-        mf = os.path.join(cur, "memory.max")
-        if os.path.exists(mf):
-            raw = open(mf).read().strip()
-            if raw.isdigit():
-                cg_kb = int(raw) // 1024
-                if not total_kb or cg_kb < total_kb:
-                    total_kb = cg_kb
-        if cur in ("/sys/fs/cgroup", "/"):
-            break
-        cur = os.path.dirname(cur)
-except OSError:
-    pass
-print(total_kb // (1024 * 1024))
-' 2>/dev/null || echo 512)"
-default_cache_gib=$(( avail_ram_gib > 0 ? avail_ram_gib / 64 : 8 ))
-(( default_cache_gib < 1 )) && default_cache_gib=1
-(( default_cache_gib > 8 )) && default_cache_gib=8
-if (( avail_ram_gib > 0 && avail_ram_gib < 320 )); then
-  default_hicache=0
-else
-  default_hicache=1
-fi
+read -r default_cache_gib default_hicache < <(
+  "$python" "$here/lib/host_memory.py" || echo "8 1"
+)
 export DSV41_ENGRAM_DIR="$engram_dir"
 export DSV41_ENGRAM_BASE="${DSV41_ENGRAM_BASE:-$engram_base}"
 export DSV41_CACHE_GIB="${DSV41_CACHE_GIB:-$default_cache_gib}"

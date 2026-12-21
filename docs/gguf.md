@@ -102,7 +102,6 @@ Measured on `DeepSeek-V4.1-Flash-1214` (`IQ2_XXS-Engram-Q3_K`) under `numactl -N
 
 | RAM budget (1 socket, 8ch) | First-lend hot slots | Decode (before / after) | 35K prefill | 131K prefill | 131K decode | Prefix cache (first -> repeat) | Mean NLL |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 512 GB (2 sockets, TP=1) | 976 | 50.6 / 49.0 tok/s | 1,575 tok/s | 1,211 tok/s | 33.1 tok/s | 34.6 s -> 2.8 s | 0.9338 |
 | 256 GB (1 socket) | 984 | 49.3 / 49.3 tok/s | 1,573 tok/s | 1,334 tok/s | 32.5 tok/s | 25.4 s -> 2.8 s | 0.9311 |
 | 128 GB (`MemoryMax=128G`) | 984 | 39.6 / 32.2 tok/s | 2,234 tok/s | 1,882 tok/s | 24.6 tok/s | 20.5 s -> 5.2 s | 0.9317 |
 | 64 GB (`MemoryMax=64G`) | 984 | 27.3 / 27.7 tok/s | 1,479 tok/s | 1,173 tok/s | 16.0 tok/s | 26.7 s -> 7.6 s | 0.9321 |

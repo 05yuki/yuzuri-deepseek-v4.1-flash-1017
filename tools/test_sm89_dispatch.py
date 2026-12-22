@@ -265,7 +265,7 @@ class WrapperTest(unittest.TestCase):
 class LauncherDefaultsTest(unittest.TestCase):
     def test_ada_defaults_preserve_native_devices_and_user_overrides(self):
         launcher = pathlib.Path(__file__).resolve().parents[1] / "serve.sh"
-        blocks = re.findall(r'if \[\[ "\$cap" == "8\.9" \]\]; then\n.*?\nfi',
+        blocks = re.findall(r'if \(\( has_sm89 == 1 \)\); then\n.*?\nfi',
                             launcher.read_text(encoding="utf-8"), re.DOTALL)
         self.assertEqual(len(blocks), 1)
         names = ["SGLANG_OPT_USE_TOPK_V2", "SGLANG_OPT_USE_TILELANG_MHC_PRE",
@@ -277,7 +277,7 @@ class LauncherDefaultsTest(unittest.TestCase):
         for cap in ["8.9", "9.0", "10.0", "12.0"]:
             for override in [None, "0", "1"]:
                 with self.subTest(cap=cap, override=override):
-                    env = dict(clean, cap=cap)
+                    env = dict(clean, has_sm89="1" if cap == "8.9" else "0")
                     if override is not None:
                         env.update(dict.fromkeys(names, override))
                     got = subprocess.check_output([shutil.which("bash") or "bash", "-c", script], env=env,

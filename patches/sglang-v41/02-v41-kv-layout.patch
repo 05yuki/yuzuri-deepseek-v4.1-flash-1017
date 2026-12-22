@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: 05yuki <ceu.azul.samu@gmail.com>
+From: 05yuki <102198475+05yuki@users.noreply.github.com>
 Date: Fri, 23 Oct 2026 00:40:00 +0900
 Subject: [PATCH] deepseek-v4.1: the V4.1 KV cache layouts on SM120 / SM121
 
@@ -27,7 +27,6 @@ Checked on 2x RTX 5070 Ti:
 - layer 0's attention output against the reference: 3.8% -> 1.0%;
 - NLL on 24 x 480 tokens 2.590 (reference 2.594).
 
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01C2UBZdnrDZSBh8yQz8rc9g
 ---
  .../kernels/ops/attention/flash_mla_sm120.py  | 90 +++++++++++++++++++

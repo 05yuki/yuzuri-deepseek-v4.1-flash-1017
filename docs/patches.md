@@ -43,7 +43,7 @@ A prebuilt archive holds the same build ([setup.md](setup.md#prebuilt-pieces)).
 | `kt-kernel-bf16-p12-arena` | Unified `P12B` 12-bit lossless BF16 CPU expert arenas shared across streaming prefill and hot-slot fills. |
 | `kt-kernel-bf16-mxfp4-prefill` | Per-expert BF16 hybrid CPU+GPU prefill (`MR6xNR2` L1d `gemm_bf16_p12`) and zero-HADD offset-`VPMADDUBSW` MXFP4 CPU prefill. |
 | `kt-llamafile-iqk-avx2-n1`, `kt-llamafile-forward-one`, `kt-llamafile-iq1mt-fast`, `kt-llamafile-iq1mt-ram`, `kt-gguf-cache-64g` | GGUF i-quant AVX2 decode kernels, 1-copy RAM layout, and partial-RAM expert cache for constrained-memory hosts. |
-| `kt-pcie-hybrid` | Opt-in hybrid CPU + PCIe-to-GPU MoE decode (`KT_PCIE_HYBRID=1`, default off) with empirical join-time dynamic split, DMA reference leasing, and permanent fatal-state isolation (see [pcie-hybrid.md](pcie-hybrid.md)). |
+| `kt-pcie-hybrid` | Hybrid CPU + PCIe-to-GPU MoE decode (default on for single-GPU GGUF via `KT_PCIE_HYBRID`; set `KT_PCIE_HYBRID=0` to disable) with empirical join-time dynamic split, DMA reference leasing, and permanent fatal-state isolation (see [pcie-hybrid.md](pcie-hybrid.md)). |
 | `kt-kernel-load-prefetch.py` | Changes the installed kt-kernel: each expert layer is read into the page cache in parallel before it is copied. |
 
 `kt-kernel-tree` in parts:

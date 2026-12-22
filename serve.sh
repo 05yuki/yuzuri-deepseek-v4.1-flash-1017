@@ -33,7 +33,8 @@ else
   [[ -n "$model" && -f "$model/config.json" ]] || { echo "set MODEL to the checkpoint directory (or GGUF to a GGUF pack)" >&2; exit 4; }
   model="$(cd "$model" && pwd)"
   name="$(basename "$model")"
-  engram_default="$here/state/engram-$name"
+  model_id="$(printf '%s' "$model" | sha256sum | cut -c1-8)"
+  engram_default="$here/state/engram-${name}-${model_id}"
   engram_base="$model"
 fi
 venv="$here/.venv"
@@ -67,14 +68,30 @@ else
   mapfile -t gpus < <(nvidia-smi --query-gpu=index --format=csv,noheader)
 fi
 n_gpus="${#gpus[@]}"
-cap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader -i "${gpus[0]}" | head -1)"
-# 03-sm89-attention supplies a portable Triton attention for Ada (SM89).
-# Other pre-Hopper architectures remain unsupported; do not load the model first.
-if [[ "$cap" != "8.9" && "${cap%%.*}" =~ ^[0-9]+$ ]] && (( ${cap%%.*} < 9 )); then
-  echo "GPU ${gpus[0]} is compute capability $cap: attention needs SM89 (Ada) or SM90+" >&2
-  exit 3
+# Match Yuzuri's NUMA-sorted GPU selection when checking compute capability across all selected ranks.
+if [[ -n "${SGLANG_TP:-}" ]]; then
+  check_tp="$SGLANG_TP"
+else
+  check_tp="$n_gpus"
 fi
-if [[ "$cap" == "8.9" ]]; then
+has_sm89=0
+all_v41_kv=1
+checked=0
+for gpu_idx in "${gpus[@]}"; do
+  (( checked >= check_tp )) && break
+  gcap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader -i "$gpu_idx" | head -1 | tr -d '[:space:]')"
+  if [[ "$gcap" != "8.9" && "${gcap%%.*}" =~ ^[0-9]+$ ]] && (( ${gcap%%.*} < 9 )); then
+    echo "GPU $gpu_idx is compute capability $gcap: attention needs SM89 (Ada) or SM90+" >&2
+    exit 3
+  fi
+  [[ "$gcap" == "8.9" ]] && has_sm89=1
+  if [[ "${gcap%%.*}" != 10 && "${gcap%%.*}" != 12 ]]; then
+    all_v41_kv=0
+  fi
+  checked=$((checked + 1))
+done
+cap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader -i "${gpus[0]}" | head -1 | tr -d '[:space:]')"
+if (( has_sm89 == 1 )); then
   # Ada uses the portable indexer and mHC paths as well as sparse attention.
   # The DeepGEMM and TileLang alternatives require newer GPU architectures.
   export SGLANG_OPT_USE_TOPK_V2="${SGLANG_OPT_USE_TOPK_V2:-0}"
@@ -90,7 +107,7 @@ source "$here/tools/o-fp8-qdq-block.sh"
 # V4.1 keeps its KV in its own formats (02-v41-kv-layout): the window KV as all 512 values in FP8 blocks of
 # 32, the RoPE part too, and the compressed KV in FP4 blocks of 16. SGLang reads them on SM100 and, with
 # 02-v41-kv-layout, on SM120 / SM121; other GPUs keep the V4 layout
-if [[ -z "${SGLANG_DSV4_KV_LAYOUT:-}" ]] && [[ "${cap%%.*}" == 10 || "${cap%%.*}" == 12 ]]; then
+if [[ -z "${SGLANG_DSV4_KV_LAYOUT:-}" ]] && (( all_v41_kv == 1 && checked > 0 )); then
   export SGLANG_DSV4_KV_LAYOUT=v41
 fi
 # wo_a stays in the checkpoint's FP8 (32x32 E8M0 blocks) instead of a bf16 copy (05-wo-a-fp8; 0: bf16)

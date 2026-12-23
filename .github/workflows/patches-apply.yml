@@ -52,8 +52,13 @@ jobs:
       - name: yuzuri
         run: |
           git init -q yuzuri && cd yuzuri
-          git fetch -q --depth 1 https://github.com/05yuki/yuzuri.git "$YUZURI_REF"
-          git checkout -q FETCH_HEAD
+          git remote add origin https://github.com/05yuki/yuzuri.git
+          if git fetch -q --depth 1 origin "$YUZURI_REF" 2>/dev/null; then
+            git checkout -q FETCH_HEAD
+          else
+            git fetch -q origin main
+            git checkout -q "$YUZURI_REF"
+          fi
           test -f setup.sh && test -f tools/serve.py
 
       - name: ktransformers and its llama.cpp

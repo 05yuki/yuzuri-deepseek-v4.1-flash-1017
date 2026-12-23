@@ -33,7 +33,7 @@
 | `PREBUILT` | A prebuilt archive or its unpacked directory (below). |
 | `CUDA_HOME` | The system toolkit, default `/usr/local/cuda`. |
 | `CUDA_WHEELS=0` | Forbids the download of NVIDIA's toolkit wheels. |
-| `YUZURI_REF` | Git branch, tag or commit of Yuzuri to fetch (default `main`; `YUZURI_COMMIT` is also accepted as an alias). |
+| `YUZURI_REF` | Git commit, branch, or tag of Yuzuri to fetch (default `72eb9b8`; set `YUZURI_REF=main` to track HEAD; `YUZURI_COMMIT` is also accepted as an alias). |
 | `KT_CUDA_ARCHS` | kt-kernel's GPU archs, default the visible GPUs' compute capability. |
 | `CPUINFER_CPU_INSTRUCT` | kt-kernel's CPU target, default `NATIVE` (this machine's ISA). |
 | `YUZURI_REPO` | Where Yuzuri is cloned from. |
@@ -50,7 +50,8 @@ Headers and libraries outside the system paths go in through `CPLUS_INCLUDE_PATH
 - It holds the engram row store and hwloc.
 - It is built from KTransformers `ca198c5` with the patches of this repository, on Ubuntu 24.04, so it runs on glibc 2.39 and later.
 - It is for the pinned torch (`requirements.txt`) and Python 3.12.
-- `setup.sh` verifies the file hashes listed in `manifest.json`, the torch version, the Python major and minor versions and the KTransformers commit.
+- `setup.sh` verifies the file hashes listed in `manifest.json`, the torch version, the Python major and minor versions, the KTransformers commit, and the recipe patch hash (`patches_sha256`).
+- **Note on `prebuilt-2026-12-01-1456`:** that older archive predates PCIe Hybrid, the Issue #9 leak fix, the Issue #2 idle-power fix, and the row-store warm-thread fix. `setup.sh` now refuses stale prebuilt archives by default; build from source unless you explicitly pass `ALLOW_STALE_PREBUILT=1`.
 - The archive skips the kt-kernel build. Setup still selects a toolkit for runtime compilation.
 
 Without an archive, `setup.sh` builds kt-kernel with the selected `CUDA_HOME/bin` first on `PATH`.

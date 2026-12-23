@@ -18,7 +18,7 @@ cd "$here"
 SGLANG_COMMIT=ab8a0456293370df15f28b1c916d36c84e315117
 KT_COMMIT=ca198c50de70abb6827ba6f573bb6671e54436e2
 YUZURI_REPO="${YUZURI_REPO:-https://github.com/05yuki/yuzuri.git}"
-YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-main}}"
+YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-72eb9b8}}"
 sglang_patches=()
 for f in "$here"/patches/sglang-v41/[0-9][0-9]-*.patch; do sglang_patches+=("sglang-v41/$(basename "$f")"); done
 kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-cache.patch kt-kernel-gguf.patch
@@ -145,9 +145,10 @@ if [[ -n "${PREBUILT:-}" ]]; then
     tar -xzf "$PREBUILT" -C build/prebuilt-unpack
     mv "$(ls -d build/prebuilt-unpack/*/ | head -1)" prebuilt; rmdir build/prebuilt-unpack
   fi
-  "$py" - "$here/prebuilt" <<'PY'
+  "$py" - "$here/prebuilt" "${kt_patches[@]}" <<'PY'
 import hashlib, json, os, platform, sys
-d = sys.argv[1]; m = json.load(open(os.path.join(d, "manifest.json")))
+d = sys.argv[1]; kt_patches = sys.argv[2:]
+m = json.load(open(os.path.join(d, "manifest.json")))
 bad = [f for f, h in m["files"].items() if hashlib.sha256(open(os.path.join(d, f), "rb").read()).hexdigest() != h]
 if bad:
     sys.exit("prebuilt files do not match manifest.json: " + ", ".join(bad))
@@ -159,6 +160,19 @@ if platform.python_version().rsplit(".", 1)[0] != m["python"].rsplit(".", 1)[0]:
 kt = [l.split("=")[1].strip() for l in open("setup.sh") if l.startswith("KT_COMMIT=")][0]
 if m["pins"]["ktransformers"] != kt:
     sys.exit(f"prebuilt holds kt-kernel of KTransformers {m['pins']['ktransformers'][:8]}, setup.sh pins {kt[:8]}")
+h = hashlib.sha256()
+for p in [*[os.path.join("patches", x) for x in kt_patches], "patches/kt-kernel-llama-cpp.patch", "engram-adapter/row_store.cpp"]:
+    h.update(p.encode() + b"\0" + open(p, "rb").read())
+cur_patches = h.hexdigest()
+if m.get("patches_sha256") != cur_patches:
+    msg = (
+        f"prebuilt manifest patch hash ({m.get('patches_sha256', 'missing')[:12]}) does not match current "
+        f"recipe patches ({cur_patches[:12]}); build from source or set ALLOW_STALE_PREBUILT=1 to override"
+    )
+    if os.environ.get("ALLOW_STALE_PREBUILT") == "1":
+        print("WARNING:", msg, file=sys.stderr)
+    else:
+        sys.exit("ERROR: " + msg)
 print(f"recipe {m['recipe']}, torch {m['torch']}, CUDA {m['cuda']}, GPU archs {' '.join(m['gpu_archs'])}, "
       f"{len(m['files'])} files verified")
 PY
@@ -211,6 +225,7 @@ else
   git -C third_party/yuzuri fetch --quiet origin
   git -C third_party/yuzuri checkout --quiet --detach "$YUZURI_REF"
 fi
+git -C third_party/yuzuri clean -fdq
 echo "Yuzuri: $(git -C third_party/yuzuri rev-parse --short HEAD) ($YUZURI_REF)"
 # The streamed prefill multiplies the MXFP4 experts with llama.cpp's MMQ, a torch extension. The archive has
 # it built for the common GPU archs (serve.sh hands it over); otherwise its llama.cpp sources are fetched,
@@ -238,8 +253,10 @@ fi
 PYTHONPATH="$here/third_party/sglang/python" bash third_party/yuzuri/setup.sh --package "$here/.venv" "${fetched[@]}"
 
 if [[ -n "${MODEL:-}" ]]; then
-  step "engram manifest for $MODEL"
-  "$py" tools/make-engram-manifest.py "$MODEL" "state/engram-$(basename "$MODEL")"
+  model_abs="$(cd "$MODEL" && pwd)"
+  model_id="$(printf '%s' "$model_abs" | sha256sum | cut -c1-8)"
+  step "engram manifest for $model_abs"
+  "$py" tools/make-engram-manifest.py "$model_abs" "state/engram-$(basename "$model_abs")-${model_id}"
 fi
 
 if [[ -n "${GGUF:-}" ]]; then

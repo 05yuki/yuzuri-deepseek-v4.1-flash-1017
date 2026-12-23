@@ -16,7 +16,6 @@ The kernel is an in-place Triton quantize-dequantize, bit-exact against
 the checkpoint's tilelang act_quant; GPUs older than sm89 get an fp32
 emulation of the e4m3 rounding, also bit-exact.
 
-Claude-Session: https://claude.ai/code/session_01C2UBZdnrDZSBh8yQz8rc9g
 ---
  .../srt/models/deepseek_common/o_fp8_qdq.py   | 100 ++++++++++++++++++
  python/sglang/srt/models/deepseek_v4.py       |  15 +++

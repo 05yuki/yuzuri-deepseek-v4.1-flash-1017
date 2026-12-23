@@ -6,7 +6,7 @@ on:
   push:
   pull_request:
   schedule:
-    - cron: "17 3 * * 1"
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 jobs:
@@ -25,7 +25,7 @@ jobs:
         run: |
           sgl_short="${SGLANG_COMMIT:0:8}"
           kt_short="${KT_COMMIT:0:7}"
-          grep -Fq "The current recipe tracks [05yuki/yuzuri](https://github.com/05yuki/yuzuri) \`$YUZURI_REF\` automatically" README.md
+          grep -Fq "The current recipe pins [05yuki/yuzuri](https://github.com/05yuki/yuzuri) at \`$YUZURI_REF\`" README.md
           grep -Fq "| Yuzuri | \`$YUZURI_REF\` of [05yuki/yuzuri]" README.md
           grep -Fq "| SGLang | main at \`$sgl_short\`" README.md
           grep -Fq "| kt-kernel | KTransformers \`$kt_short\`" README.md
@@ -83,3 +83,11 @@ jobs:
       - name: engram-adapter C++ build check
         run: |
           g++ -O2 -std=c++17 -shared -fPIC -pthread engram-adapter/row_store.cpp -o /tmp/librow_store.so
+
+      - name: host memory & PCIe Hybrid C++ unit tests (CPU only)
+        run: |
+          python3 -m unittest tests/test_host_memory.py
+          g++ -std=c++17 -O2 -pthread -Ikt/kt-kernel/operators/llamafile tests/test_pcie_dma_lease.cpp -o /tmp/test_pcie_dma_lease
+          env -u KT_PCIE_HYBRID -u KT_PCIE_PIN -u KT_PCIE_CACHE_PIN /tmp/test_pcie_dma_lease
+          g++ -std=c++17 -O2 -pthread -Ikt/kt-kernel/operators/llamafile tests/test_pcie_dynamic_split.cpp -o /tmp/test_pcie_dynamic_split
+          env -u KT_PCIE_FIXED_SPLIT /tmp/test_pcie_dynamic_split

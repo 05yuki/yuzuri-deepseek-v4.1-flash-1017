@@ -39,7 +39,15 @@ url="http://127.0.0.1:$port"
 py="$here/.venv/bin/python"
 out="${1:-$here/qualify-$(date +%Y%m%d-%H%M).md}"
 work="$(mktemp -d)"
-tol="${QUALIFY_NLL_TOL:-0.01}"
+if [[ -n "${QUALIFY_NLL_TOL:-}" ]]; then
+  tol="$QUALIFY_NLL_TOL"
+elif [[ -n "${GGUF:-}" && -z "${QUALIFY_REF:-}" ]]; then
+  # Quantized GGUF compared against the MXFP4 reference has ~0.24 nats expected quantization delta;
+  # pass QUALIFY_REF=<gguf-ref.json> for a 0.01 same-quant check.
+  tol="0.30"
+else
+  tol="0.01"
+fi
 if [[ -n "${QUALIFY_REF:-}" ]]; then
   ref="$QUALIFY_REF"
 elif [[ "$src" == *1214* ]]; then

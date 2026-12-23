@@ -23,7 +23,6 @@ the engram read time goes with the engram adapter's next-chunk warm-up.
 
 Prerequisites: none; applies alone on tier 0.
 
-Claude-Session: https://claude.ai/code/session_01C2UBZdnrDZSBh8yQz8rc9g
 ---
  python/sglang/srt/layers/engram.py      | 10 +++
  python/sglang/srt/models/deepseek_v4.py | 82 ++++++++++++++++++++++---

@@ -18,7 +18,6 @@ bit-identical (the same bf16 values).
 
 Prerequisites: none.
 
-Claude-Session: https://claude.ai/code/session_01C2UBZdnrDZSBh8yQz8rc9g
 ---
  .../models/deepseek_common/wo_a_fp8_gemv.py   |  73 +++++++++++++
  python/sglang/srt/models/deepseek_v4.py       | 103 +++++++++++++++++-

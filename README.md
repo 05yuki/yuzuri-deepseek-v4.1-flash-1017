@@ -153,7 +153,7 @@ Only one drive was tested. See [storage observations](docs/requirements.md#disk)
 |---|---|
 | SGLang | main at `ab8a0456`, with `patches/sglang-v41/` (six patches) |
 | kt-kernel | KTransformers `ca198c5`, with `patches/kt-*.patch` |
-| Yuzuri | `72eb9b8` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched automatically by `setup.sh` (`YUZURI_REF=main` to track HEAD) |
+| Yuzuri | `21f83b4` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched automatically by `setup.sh` (`YUZURI_REF=main` to track HEAD) |
 | engram row store | `engram-adapter/`, built by `setup.sh` |
 
 The [six SGLang patches](docs/patches.md) cover attention, KV layouts, engram prefetch, FP8 projections and GGUF loading.

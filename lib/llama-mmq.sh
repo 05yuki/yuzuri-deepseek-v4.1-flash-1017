@@ -26,6 +26,7 @@ files=(
   ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_xs.cu
   ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_xxs.cu
   ggml/src/ggml-cuda/template-instances/mmq-instance-mxfp4.cu
+  ggml/src/ggml-cuda/template-instances/mmq-instance-q1_0.cu
   ggml/src/ggml-cuda/template-instances/mmq-instance-q2_0.cu
   ggml/src/ggml-cuda/template-instances/mmq-instance-q5_k.cu
   ggml/src/ggml-cuda/template-instances/mmq-instance-q8_0.cu

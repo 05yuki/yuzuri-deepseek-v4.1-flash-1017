@@ -11,7 +11,7 @@ The December 5, 2026 reports cover one request at a time on two EPYC 7452 CPUs, 
 The checkpoint was on a WD Blue SN5100 2 TB NVMe drive.
 
 **Measured versions:** recipe `092f175`, SGLang `ab8a0456` and Yuzuri `dfeacb8-dirty` (local changes).
-The current recipe pins [05yuki/yuzuri](https://github.com/05yuki/yuzuri) at `72eb9b8` by default (override with `YUZURI_REF=main`).
+The current recipe pins [05yuki/yuzuri](https://github.com/05yuki/yuzuri) at `21f83b4` by default (override with `YUZURI_REF=main`).
 See [software versions](docs/requirements.md#software) and the individual reports below.
 
 | Metric | [2 GPUs, both sockets](reports/2026-12-05-two-gpus.md) | [1 GPU, both sockets](reports/2026-12-05-one-gpu.md) | [1 GPU, one socket](reports/2026-12-05-one-socket.md) |
@@ -35,6 +35,10 @@ See [software versions](docs/requirements.md#software) and the individual report
 | GGUF `IQ2_XXS` 1-socket (256 GB) | 256 GB, 1 socket (8ch), 1× GPU | 49.3 / 49.3 tok/s | 1,573 tok/s | 1,334 tok/s | 32.5 tok/s | 0.9311 | **all PASS** |
 | GGUF `IQ2_XXS` 1-socket (128 GB) | 128 GB cgroup (8ch), 1× GPU | 39.6 / 32.2 tok/s | 2,234 tok/s | 1,882 tok/s | 24.6 tok/s | 0.9317 | **all PASS** |
 | GGUF `IQ2_XXS` 1-socket (64 GB) | 64 GB cgroup (8ch), 1× GPU | 27.3 / 27.7 tok/s | 1,479 tok/s | 1,173 tok/s | 16.0 tok/s | 0.9321 | **all PASS** |
+| GGUF `IQ1_S` (`Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) TP=2 | 512 GB, 2 sockets, 2× GPU | 90.8 / 93.7 tok/s | 3,460 tok/s | 3,636 tok/s | 60.4 tok/s | 1.2536 | **PASS (0 errors)** |
+| GGUF `IQ1_S` (`Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (256 GB) | 256 GB, 1 socket (8ch), 1× GPU | 55.1 / 57.7 tok/s | 2,737 tok/s | 2,894 tok/s | 38.6 tok/s | 1.2542 | **PASS (0 errors)** |
+| GGUF `IQ1_S` (`Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (128 GB) | 128 GB cgroup (8ch), 1× GPU | 56.7 / 57.9 tok/s | 2,743 tok/s | 2,894 tok/s | 39.0 tok/s | — | **PASS (0 errors)** |
+| GGUF `IQ1_S` (`Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (64 GB) | 64 GB cgroup (8ch), 1× GPU | 50.2 / 46.3 tok/s | 1,968 tok/s | 2,248 tok/s | 29.8 tok/s | — | **PASS (0 errors)** |
 
 All 6 configurations passed answer, parallel tool-call, 35K prefix-cache reuse (34,816 cached), `first-token-check.py` (10/10), and 24-piece NLL (MXFP4 within ±0.0015 nats of reference) with 0 errors. Decode shows `before / after` the 35K/131K prompt sweep. See [docs/gguf.md](docs/gguf.md) and [docs/pcie-hybrid.md](docs/pcie-hybrid.md).
 

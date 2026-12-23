@@ -18,11 +18,11 @@ cd "$here"
 SGLANG_COMMIT=ab8a0456293370df15f28b1c916d36c84e315117
 KT_COMMIT=ca198c50de70abb6827ba6f573bb6671e54436e2
 YUZURI_REPO="${YUZURI_REPO:-https://github.com/05yuki/yuzuri.git}"
-YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-72eb9b8}}"
+YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-21f83b4}}"
 sglang_patches=()
 for f in "$here"/patches/sglang-v41/[0-9][0-9]-*.patch; do sglang_patches+=("sglang-v41/$(basename "$f")"); done
 kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-cache.patch kt-kernel-gguf.patch
-            kt-llamafile-iq2xs.patch kt-llamafile-iquants.patch kt-llamafile-iq4lut.patch kt-llamafile-mxfp4.patch
+            kt-llamafile-iq2xs.patch kt-llamafile-iquants.patch kt-llamafile-iq4lut.patch kt-llamafile-mxfp4.patch kt-llamafile-q1_0.patch
             kt-kernel-gguf-kernel-guard.patch kt-kernel-decode-tasks.patch kt-kernel-mxfp4-e8m0-arena.patch
             kt-kernel-nvfp4-scale-codes.patch kt-kernel-backend-by-launch.patch
             kt-kernel-bf16-p12-arena.patch kt-kernel-bf16-mxfp4-prefill.patch

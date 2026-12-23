@@ -28,6 +28,7 @@ c038cf45ca87552e8c7c81f71f8c908c7d07460a55a571522abd562640c692b3  ggml/src/ggml-
 d61cbe93a128f34a4823ac0345142aa74b13f74c8244a7b4d1789031cdf53962  ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_xs.cu
 c81fa06f4733ef19f1de314c7a964069992ea8a4d34e3422d953cfb09f65fde7  ggml/src/ggml-cuda/template-instances/mmq-instance-iq2_xxs.cu
 0447757c09f5aa25140f813e29ca760f4eeaebd2733d27bfd4e03fb733ed660c  ggml/src/ggml-cuda/template-instances/mmq-instance-mxfp4.cu
+bca0611976cc447dc317e3fa81954f69061e45a9370b24fcbdddd9b5340b7da6  ggml/src/ggml-cuda/template-instances/mmq-instance-q1_0.cu
 41253e37b9d032e78135d8bcee4544de82e07002530f7045eccf782727c8a784  ggml/src/ggml-cuda/template-instances/mmq-instance-q2_0.cu
 c98bbe1dd91e03362f4136357c6f4e4e2c5328902fdc6fd857d0f608386ffb2e  ggml/src/ggml-cuda/template-instances/mmq-instance-q5_k.cu
 b38f4de9a3563debaf4796d6772e1ed72ce6944c2b8b03f9c26bf19191addee7  ggml/src/ggml-cuda/template-instances/mmq-instance-q8_0.cu

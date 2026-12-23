@@ -62,7 +62,7 @@ jobs:
           git fetch -q --depth 1 https://github.com/kvcache-ai/ktransformers.git "$KT_COMMIT"
           git checkout -q FETCH_HEAD
           for p in kt-kernel-tree kt-kernel-cpu-handoff kt-kernel-expert-cache kt-kernel-gguf \
-                   kt-llamafile-iq2xs kt-llamafile-iquants kt-llamafile-iq4lut kt-llamafile-mxfp4 kt-kernel-gguf-kernel-guard \
+                   kt-llamafile-iq2xs kt-llamafile-iquants kt-llamafile-iq4lut kt-llamafile-mxfp4 kt-llamafile-q1_0 kt-kernel-gguf-kernel-guard \
                    kt-kernel-decode-tasks kt-kernel-mxfp4-e8m0-arena kt-kernel-nvfp4-scale-codes \
                    kt-kernel-backend-by-launch kt-kernel-bf16-p12-arena kt-kernel-bf16-mxfp4-prefill \
                    kt-llamafile-iq1mt-fast kt-llamafile-iq1mt-ram kt-llamafile-forward-one kt-llamafile-iqk-avx2-n1 \

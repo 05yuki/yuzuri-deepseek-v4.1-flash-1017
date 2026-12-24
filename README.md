@@ -56,6 +56,16 @@ All configurations above passed answer, parallel tool-call, 35K prefix-cache reu
   Experts that did not fit in RAM were read from the checkpoint on demand.
 - [NLL](docs/qualification.md#the-nll) compares 24 texts against the checkpoint's reference implementation (mean 0.7185 nats/token).
 
+### Community-reported results
+
+Measurements submitted by contributors on additional hardware (all running [DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) MXFP4 with 1,048,576-token context):
+
+| Contributor / Source | Hardware | Decode | 35K prefill / cache | Hot slots | NLL vs reference | Notes |
+|---|---|---:|---|---:|---:|---|
+| [@tattocau](https://github.com/tattocau) ([#1](https://github.com/05yuki/yuzuri-deepseek-v4.1-flash-1017/issues/1)) | 1× RTX 4090 (24 GB, SM89) + 2× Xeon Platinum 8555C (104 cores, 751 GiB) | 33.4 cold / **45.9 warm** (`50.5` @ 8K) | 2,081 / 2,144 tok/s (`15.6 s -> 2.3 s`, 34,816 cached) | 633 | `0.7175` (`-0.0010`, SE `0.0029`, `z=-0.35`) | All qualification checks PASS |
+| [@howl9003](https://github.com/howl9003) ([docs/sm89.md](docs/sm89.md#validation-of-the-patch)) | 1× RTX 4080 SUPER (32 GB mod, SM89) + 2× EPYC 7543 | **31.0** median | 41.6 s / 29.7 s (~1,178 tok/s) | — | `0.7151` (`+0.0010`, SE `0.0041`) | SM89 patch validation |
+| [@sqexpress](https://github.com/sqexpress) ([#8](https://github.com/05yuki/yuzuri-deepseek-v4.1-flash-1017/pull/8)) | 1× RTX PRO 6000 (96 GB, SM120) + 1× Xeon 676X (32 cores, 512 GB) | **75.2** median | 78K/130K prefix cache `4.4 s` | 4,745 | `+0.0009` (MTP3 `+0.0023`) | `feat_rtxpro6000` fork |
+
 ### Decode throughput by workload
 
 | text | two GPUs | one GPU, both sockets | one GPU, one socket |
@@ -92,7 +102,7 @@ The December 5 reports do not record these runs or their exact software revision
 | 256 GB on one socket | MXFP4 checkpoint, with an expert cache | [the 251 GiB test](docs/requirements.md#with-256-gb) |
 | 64 to 128 GB (or 256 GB, smaller footprint) | a GGUF pack (e.g. IQ2_XXS) | [GGUF packs](docs/gguf.md) |
 
-- **GPU:** One or two 16 GB NVIDIA GPUs. The results above use SM120. The [SM89 fallback](docs/sm89.md) is untested with this recipe.
+- **GPU:** One or two 16 GB+ NVIDIA GPUs. The primary results above use SM120 (RTX 5070 Ti); SM89 (RTX 4090) and 96 GB SM120 (RTX PRO 6000) have been verified by contributors (see [Community-reported results](#community-reported-results) and [docs/sm89.md](docs/sm89.md)).
 - **CPU and RAM:** The CPU must support x86-64 and AVX2. We recommend 512 GB of host RAM for the MXFP4 checkpoint; see [the 251 GiB test](docs/requirements.md#with-256-gb) for reading experts from disk, or [docs/gguf.md](docs/gguf.md) for serving a GGUF pack.
 - **Storage:** Allow 476 GiB on NVMe for the MXFP4 checkpoint alone. Reserve additional space for dependencies, builds and caches.
 - **Software:** Linux, an NVIDIA driver compatible with CUDA 13, Bash 4.4+, Git, gcc/g++ and either `uv` or Python 3.12.
@@ -176,7 +186,7 @@ See [scheduling and memory use](docs/serving.md#concurrent-requests).
 
 - The [reported results](#results) cover one request at a time on 2 × EPYC 7452 (Zen 2) and RTX 5070 Ti (SM120).
 - The one-socket result comes from a dual-socket host with a NUMA restriction.
-- Untested with this repository: SM89 (Ada, [docs/sm89.md](docs/sm89.md)), SM90 / SM100 (H100 / B200), and three or more GPUs. AVX-512 CPUs run the AVX2 expert kernels.
+- Untested with this repository: SM90 / SM100 (H100 / B200), retail 16 GB SM89 cards, and three or more GPUs. AVX-512 CPUs run the AVX2 expert kernels.
 - Unsupported: NVIDIA GPUs older than SM89 (RTX 30, A100) and AMD GPUs (`kv-vmm` and `kt-kernel` require CUDA). With `SGLANG_MXFP4_MOE_FP32=0`, the MXFP4 Marlin path also requires SM90 or SM120.
 - Tool namespaces have [known limitations](docs/model.md#encoding-encoding).
 

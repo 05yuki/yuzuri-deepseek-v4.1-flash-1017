@@ -4,6 +4,7 @@ prompts, then the prefill of a 35,000-token prompt, twice.
 
   python tools/bench.py [--url http://127.0.0.1:8080] [--api-key KEY]
   python tools/bench.py --other-text                (decode on six other kinds of text only)
+  python tools/bench.py --all-domains [--json out.json]  (decode on all 7 domains: 4 Japanese prompts + 6 other kinds, no prefill)
   python tools/bench.py --prefill-only --lengths 35000,131072,524288,1000000   (about an hour)
 
 - decode: each prompt asks for a story of about 2,000 characters; 1,024 tokens are generated
@@ -65,6 +66,9 @@ def main():
     ap.add_argument("--lengths", default="", help="prompt lengths to prefill once each, comma-separated")
     ap.add_argument("--prefill-only", action="store_true")
     ap.add_argument("--other-text", action="store_true", help="decode on six other kinds of text, nothing else")
+    ap.add_argument("--all-domains", action="store_true",
+                    help="decode on all 7 domains (four Japanese prose prompts + six other kinds), no prefill")
+    ap.add_argument("--json", default="", help="write domain decode results to this JSON file")
     ap.add_argument("--vocab", type=int, default=129280, help="token ids are drawn from 1000..vocab")
     a = ap.parse_args()
 
@@ -78,10 +82,39 @@ def main():
         n = r["usage"]["completion_tokens"]
         return n, dt
 
+    def maybe_write_json(payload):
+        if a.json:
+            with open(a.json, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+
     if a.other_text:
+        other_rows = {}
         for name, p in OTHER:
             n, dt = decode(p)
-            print(f"decode, {name}: {n} tokens in {dt:.1f} s = {n / dt:.1f} tok/s", flush=True)
+            rate = n / dt
+            other_rows[name] = {"tokens": n, "seconds": round(dt, 2), "tok_s": round(rate, 2)}
+            print(f"decode, {name}: {n} tokens in {dt:.1f} s = {rate:.1f} tok/s", flush=True)
+        maybe_write_json({"domains": other_rows})
+        return
+
+    if a.all_domains:
+        jp_rows = []
+        rates = []
+        for i, p in enumerate(PROMPTS):
+            n, dt = decode(p)
+            rate = n / dt
+            rates.append(rate)
+            jp_rows.append({"prompt": f"p{i}", "tokens": n, "seconds": round(dt, 2), "tok_s": round(rate, 2)})
+            print(f"decode p{i}: {n} tokens in {dt:.1f} s = {rate:.1f} tok/s", flush=True)
+        jp_med = statistics.median(rates)
+        print(f"decode median: {jp_med:.1f} tok/s", flush=True)
+        domains = {"Japanese prose": {"median_tok_s": round(jp_med, 2), "prompts": jp_rows}}
+        for name, p in OTHER:
+            n, dt = decode(p)
+            rate = n / dt
+            domains[name] = {"tokens": n, "seconds": round(dt, 2), "tok_s": round(rate, 2)}
+            print(f"decode, {name}: {n} tokens in {dt:.1f} s = {rate:.1f} tok/s", flush=True)
+        maybe_write_json({"domains": domains})
         return
     rates = []
     for i, p in enumerate([] if a.prefill_only else PROMPTS):

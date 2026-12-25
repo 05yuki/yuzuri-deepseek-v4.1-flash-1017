@@ -37,13 +37,13 @@ All comparisons leave Strata's and Project Maya's defaults untouched.
 
 | Domain / Metric | Yuzuri 1GPU/128G (AR, top-6, 1M ctx) | Strata 1GPU/128G (default, auto top-5) | Delta (Yuzuri vs. Strata) |
 |---|---:|---:|---|
-| **Japanese prose (median)** | 42.6 (`p3: 48.7`) | **70.2** | −39.3% |
-| **Chinese prose** | **46.3** | 46.2 | **+0.2%** |
-| **English prose** | 37.2 | **37.6** | −1.1% |
-| **English technical prose** | **33.9** | 33.2 | **+2.1%** |
-| **Math** | 33.2 | **39.0** | −14.9% |
-| **JSON** | 35.3 | **38.8** | −9.0% |
-| **Python code** | 33.5 | **35.2** | −4.8% |
+| **Japanese prose (median)** | 51.1 (`p3: 52.4`) | **70.2** | −27.2% |
+| **Chinese prose** | **52.0** | 46.2 | **+12.6%** |
+| **English prose** | **39.1** | 37.6 | **+4.0%** |
+| **English technical prose** | **35.7** | 33.2 | **+7.5%** |
+| **Math** | **39.5** | 39.0 | **+1.3%** |
+| **JSON** | 37.6 | **38.8** | −3.1% |
+| **Python code** | 35.1 | **35.2** | −0.3% |
 | **35K / 131K prefill** | **2,743 / 2,894 tok/s** | ~1,399 tok/s | **2.0×–2.1×** |
 | **131K decode** | **39.0 tok/s** | — | 1M context resident |
 | **Exact NLL (24 × 480)** | **1.2542** (ref `1.2544`, `−0.0002`) | 1.2298 *(auto top-5)* | exact top-6 match |
@@ -52,13 +52,13 @@ All comparisons leave Strata's and Project Maya's defaults untouched.
 
 | Domain / Metric | Yuzuri 1GPU/64G (AR, top-6, 1M ctx) | Strata 1GPU/64G (default, auto top-5) | Delta (Yuzuri vs. Strata) |
 |---|---:|---:|---|
-| **Japanese prose (median)** | 34.7 (`p2: 41.6 / p3: 47.3`) | **39.8** (`p2: 41.2 / p3: 63.9`) | −12.8% |
-| **Chinese prose** | **37.9** | 37.7 | **+0.5%** |
-| **English prose** | 27.6 | **28.0** | −1.4% |
-| **English technical prose** | **24.5** | 22.0 | **+11.4%** |
-| **Math** | 27.3 | **29.0** | −5.9% |
-| **JSON** | 27.7 | **28.5** | −2.8% |
-| **Python code** | **23.2** | 22.7 | **+2.2%** |
+| **Japanese prose (median)** | 39.6 (`p2: 43.4 / p3: 39.7`) | **39.8** (`p2: 41.2 / p3: 63.9`) | −0.5% |
+| **Chinese prose** | **39.7** | 37.7 | **+5.3%** |
+| **English prose** | 26.2 | **28.0** | −6.4% |
+| **English technical prose** | **24.7** | 22.0 | **+12.3%** |
+| **Math** | 28.8 | **29.0** | −0.7% |
+| **JSON** | 26.9 | **28.5** | −5.6% |
+| **Python code** | 22.4 | **22.7** | −1.3% |
 | **35K / 131K prefill** | **1,968 / 2,248 tok/s** | ~1,399 tok/s | **1.4×–1.6×** |
 | **Exact NLL (24 × 480)** | **1.2542** (ref `1.2544`, `−0.0002`) | 1.2298 *(auto top-5)* | exact top-6 match |
 
@@ -83,13 +83,13 @@ All comparisons leave Strata's and Project Maya's defaults untouched.
 
 | Domain / Metric | Yuzuri 1GPU/128G (AR, top-6, 1M ctx) | Project Maya 1GPU/128G (`DSpark` ON) | Delta (Yuzuri vs. Project Maya) |
 |---|---:|---:|---|
-| **Japanese prose (median)** | 36.1 (`p3: 40.7`) | **44.0** | −18.0% |
-| **Chinese prose** | **37.4** | 36.2 | **+3.3%** |
-| **English prose** | 29.3 | **34.0** | −13.8% |
-| **English technical prose** | 26.4 | **32.9** | −19.8% |
-| **Math** | 28.5 | **39.7** | −28.2% |
-| **JSON** | 28.8 | **41.2** | −30.1% |
-| **Python code** | 26.7 | **38.6** | −30.8% |
+| **Japanese prose (median)** | 41.7 (`p2: 43.1 / p3: 45.0`) | **44.0** | −5.2% (`p3` **+2.3%**) |
+| **Chinese prose** | **39.0** | 36.2 | **+7.7%** |
+| **English prose** | 30.1 | **34.0** | −11.5% |
+| **English technical prose** | 27.5 | **32.9** | −16.4% |
+| **Math** | 29.8 | **39.7** | −24.9% |
+| **JSON** | 29.7 | **41.2** | −27.9% |
+| **Python code** | 27.9 | **38.6** | −27.7% |
 | **Exact NLL (24 × 480)** | **0.9860** (ref `0.9874`, `−0.0014`) | 0.9887 (`+0.0013`) | closer to exact BF16 ref |
 
 ### 1 GPU / 1 Socket (64 GiB cgroup)

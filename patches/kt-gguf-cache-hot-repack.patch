@@ -1,6 +1,8 @@
+diff --git a/kt-kernel/operators/llamafile/kt_iq1mt.hpp b/kt-kernel/operators/llamafile/kt_iq1mt.hpp
+index dff89fe..7928fa5 100644
 --- a/kt-kernel/operators/llamafile/kt_iq1mt.hpp
 +++ b/kt-kernel/operators/llamafile/kt_iq1mt.hpp
-@@ -726,4 +726,152 @@
+@@ -726,4 +726,152 @@ inline void gemm(int m, int n, int nb, const uint8_t* A, size_t a_row, const uin
      }
  }
  
@@ -153,9 +155,11 @@
 +}
 +
  }  // namespace kt_iq1mt
+diff --git a/kt-kernel/operators/llamafile/moe.hpp b/kt-kernel/operators/llamafile/moe.hpp
+index 554053e..0b45403 100644
 --- a/kt-kernel/operators/llamafile/moe.hpp
 +++ b/kt-kernel/operators/llamafile/moe.hpp
-@@ -236,9 +236,11 @@
+@@ -236,9 +236,11 @@ struct KtJobs {
      }
      return set;
    }
@@ -167,7 +171,7 @@
      bool pin = false;
      const cpu_set_t cpus = reader_cpus(pin);
      if (pin) fprintf(stderr, "[kt-gguf-cache] %d reader threads pinned to %s\n", n, getenv("KT_GGUF_PREFETCH_CPUS"));
-@@ -291,6 +293,8 @@
+@@ -291,6 +293,8 @@ struct KtExpertCache {
      size_t slot_cls = 0;      // the slot's size class (0: the fixed slab)
      uint8_t rep = 0;          // bit t set when tensor t has a repacked copy (kt_iq1mt)
      uint8_t hit_cnt = 0;      // second-chance LFU counter for cache eviction
@@ -176,7 +180,7 @@
      uint8_t* tdata[3] = {nullptr, nullptr, nullptr};  // the repacked copies
      std::shared_ptr<std::atomic<int>> left;  // pieces of its reads not done yet (asynchronous acquire)
      std::list<uint64_t>::iterator at;
-@@ -304,10 +308,104 @@
+@@ -304,10 +308,104 @@ struct KtExpertCache {
    size_t slab_slots = 0;
    // KT_GGUF_CACHE_IQ1M_T=1 repacks IQ1_M tensors; their entries are larger than the
    // others, so slots come in size classes of 64 KiB steps, 64 a block
@@ -281,7 +285,7 @@
    // Opt-in pinned contiguous arena for 64 GiB cache Direct DMA (KT_PCIE_CACHE_PIN=1)
    uint8_t* pinned_arena_ = nullptr;
    size_t pinned_arena_size_ = 0;
-@@ -367,7 +465,7 @@
+@@ -367,7 +465,7 @@ struct KtExpertCache {
  
    std::unordered_map<size_t, std::vector<uint8_t*>> slab_cls;
    static size_t slot_class(size_t need) { return (need + 65535) & ~size_t(65535); }
@@ -290,7 +294,7 @@
      const size_t cls = slot_class(need);
      auto& fl = slab_cls[cls];
      if (fl.empty()) {
-@@ -376,8 +474,11 @@
+@@ -376,8 +474,11 @@ struct KtExpertCache {
        if (pinned_arena_ok_ && pinned_arena_used_ + blk_sz <= pinned_arena_size_) {
          blk = pinned_arena_ + pinned_arena_used_;
          pinned_arena_used_ += blk_sz;
@@ -302,7 +306,7 @@
        }
        for (int i = 15; i >= 0; --i) fl.push_back((uint8_t*)blk + (size_t)i * cls);
        slab_slots += 16;
-@@ -387,11 +488,15 @@
+@@ -387,11 +488,15 @@ struct KtExpertCache {
      return sl;
    }
    void slot_give_back(uint8_t* sl, size_t cls) {
@@ -322,7 +326,7 @@
      if (slot_bytes == 0) {
        const char* sm = getenv("KT_GGUF_CACHE_SLOT_MIB");
        slot_bytes = sm ? (size_t)atof(sm) * (size_t(1) << 20) : (need * 5 / 4 + 4095) & ~size_t(4095);
-@@ -482,6 +587,7 @@
+@@ -482,6 +587,7 @@ struct KtExpertCache {
        const int fdd = m->fd_direct, fd = m->fd;
        if (left) left->fetch_add(1, std::memory_order_relaxed);
        out.push_back([this, dst, at, k, fdd, fd, left] {
@@ -330,7 +334,7 @@
          size_t got = 0;
          while (got < k) {
            ssize_t r = fdd >= 0 ? pread(fdd, dst + got, k - got, at + got) : -1;
-@@ -489,7 +595,10 @@
+@@ -489,7 +595,10 @@ struct KtExpertCache {
            if (r <= 0) break;
            got += size_t(r);
          }
@@ -341,7 +345,7 @@
          if (left) left->fetch_sub(1, std::memory_order_release);
        });
      }
-@@ -499,15 +608,17 @@
+@@ -499,15 +608,17 @@ struct KtExpertCache {
    // an IQ1_M tensor of `rows` rows (n raw bytes) read with O_DIRECT into a scratch buffer
    // a piece of rows at a time: the raw rows go to [at, at + n) and their repacked copy (rows * nb * 76 bytes) to
    // tdata, after them (at: the slot, or a fresh buffer for both)
@@ -363,7 +367,7 @@
      const size_t row_t = (size_t)nb * kt_iq1mt::T_BLOCK;
      void* buf = at;
      if (!buf && posix_memalign(&buf, 4096, (size_t)rows * row_t) != 0) return false;
-@@ -529,7 +640,7 @@
+@@ -529,7 +640,7 @@ struct KtExpertCache {
        uint8_t* dst = tdata + (size_t)r0 * row_t;
        const int fdd = m->fd_direct, fd = m->fd;
        if (left) left->fetch_add(1, std::memory_order_relaxed);
@@ -372,7 +376,7 @@
          void* tmp = nullptr;
          if (posix_memalign(&tmp, 4096, len) == 0) {
            size_t got = 0;
-@@ -540,7 +651,10 @@
+@@ -540,7 +651,10 @@ struct KtExpertCache {
              got += size_t(r);
            }
            read_bytes.fetch_add(got, std::memory_order_relaxed);
@@ -384,7 +388,7 @@
            free(tmp);
          }
          if (left) left->fetch_sub(1, std::memory_order_release);
-@@ -562,8 +676,10 @@
+@@ -562,8 +676,10 @@ struct KtExpertCache {
          if (e.hit_cnt == 0 || ++scanned >= 64) {
            auto vic = (e.hit_cnt == 0) ? it : fb;
            Entry& ve = map[*vic];
@@ -395,7 +399,7 @@
            map.erase(*vic);
            lru.erase(vic);
            freed = true;
-@@ -576,8 +692,10 @@
+@@ -576,8 +692,10 @@ struct KtExpertCache {
        if (!freed) {
          if (fb != lru.end()) {
            Entry& ve = map[*fb];
@@ -406,7 +410,7 @@
            map.erase(*fb);
            lru.erase(fb);
            continue;
-@@ -591,7 +709,7 @@
+@@ -591,7 +709,7 @@ struct KtExpertCache {
    void acquire(uint64_t layer_key, const int64_t* ids, int n, uint8_t* const src[][3], const size_t bytes[3],
                 uint8_t* out[][3], bool keep = true, bool async = false,
                 std::shared_ptr<std::atomic<int>>* left = nullptr, const int* rep_rows = nullptr,
@@ -415,7 +419,7 @@
      const auto tl0 = std::chrono::steady_clock::now();
      std::lock_guard<std::mutex> lk(mu);
      const auto tl1 = std::chrono::steady_clock::now();
-@@ -603,10 +721,80 @@
+@@ -603,10 +721,80 @@ struct KtExpertCache {
        if (f != map.end()) {
          Entry& e = f->second;
          if (keep) {
@@ -497,7 +501,7 @@
          for (int t = 0; t < 3; ++t) out[i][t] = (e.rep >> t) & 1 ? e.tdata[t] : e.data[t];
          if (rep_out) rep_out[i] = e.rep;
          // an entry another forward is still reading (its reads were asynchronous): wait on its counter
-@@ -617,9 +805,10 @@
+@@ -617,9 +805,10 @@ struct KtExpertCache {
        if (left) left[i] = nullptr;
        if (rep_out) rep_out[i] = 0;
        // a repacked tensor stores only its 76-byte kt_iq1mt rows (no duplicate raw copy)
@@ -509,7 +513,7 @@
        const size_t need = tb[0] + tb[1] + tb[2] + 3 * 8192;
        Entry e;
        if (keep) {
-@@ -631,8 +820,8 @@
+@@ -631,8 +820,8 @@ struct KtExpertCache {
        bool ok = true;
        size_t o = 0;
        for (int t = 0; t < 3 && ok; ++t) {
@@ -520,7 +524,7 @@
                               e.slot ? e.slot + o : nullptr, e.left);
            if (ok) e.rep |= (uint8_t)(1 << t);
          } else {
-@@ -654,6 +843,15 @@
+@@ -654,6 +843,15 @@ struct KtExpertCache {
          misses.fetch_add(1, std::memory_order_relaxed);
          continue;
        }
@@ -536,7 +540,27 @@
        e.bytes = e.slot ? (e.slot_cls ? e.slot_cls : slot_bytes) : need;
        e.pins = 1;
        lru.push_front(key);
-@@ -914,9 +1112,9 @@
+@@ -747,6 +945,19 @@ class LLAMA_MOE_TP {
+  private:
+   GeneralMOEConfig config_;
+   int tp_part_idx;
++  bool alt_split_ = false;
++  int alt_lo_ = 0;
++  int alt_hi_ = 0;
++
++  inline int expert_inter(int64_t e) const {
++    if (!alt_split_) return config_.intermediate_size;
++    return (((int)e ^ tp_part_idx) & 1) == 0 ? alt_hi_ : alt_lo_;
++  }
++  inline int expert_offset(int64_t e, int default_offset) const {
++    if (!alt_split_) return default_offset;
++    if (tp_part_idx == 0) return 0;
++    return ((int)e & 1) == 0 ? alt_hi_ : alt_lo_;
++  }
+ 
+   uint8_t* m_local_gate_proj_ = nullptr;  // [expert_num * intermediate_size * hidden_size ( /32 if quantized)]
+   uint8_t* m_local_up_proj_ = nullptr;    // [expert_num * intermediate_size * hidden_size ( /32 if quantized)]
+@@ -901,9 +1112,9 @@ class LLAMA_MOE_TP {
      kernel_gate_type_ = repack_target((ggml_type)config.gate_type);
      kernel_up_type_ = repack_target((ggml_type)config.up_type);
      if (iq1m_repack_on() && !(zerocopy_requested() && kt_expert_cache().on())) {
@@ -549,10 +573,28 @@
      }
      // KT_GGUF_ZEROCOPY=1: no arenas yet; load_weights points at the file mapping where the layouts agree
      if (!zerocopy_requested()) alloc_arenas();
-@@ -999,15 +1197,38 @@
+@@ -971,13 +1182,13 @@ class LLAMA_MOE_TP {
+     return kt_cache_on_ ? (!kt_rep_.empty() && ((kt_rep_[e] >> t) & 1)) : (((kt_local_rep_ >> t) & 1) != 0);
+   }
+   int kt_type(int t) const { return t == 0 ? config_.gate_type : t == 1 ? config_.up_type : config_.down_type; }
+-  size_t kt_cols(int t) const { return t == 2 ? config_.intermediate_size : config_.hidden_size; }
++  size_t kt_cols(int t, int64_t e = -1) const { return t == 2 ? (e >= 0 ? (size_t)expert_inter(e) : (size_t)config_.intermediate_size) : (size_t)config_.hidden_size; }
+   // rows [r0, ...) of tensor t (0 gate, 1 up, 2 down) of expert e
+   uint8_t* kt_rows(int64_t e, int t, size_t r0) const {
+     uint8_t* base = t == 0   ? kt_gate_base(e)
+                     : t == 1 ? kt_up_base(e)
+                              : kt_down_base_off(e * (int64_t)config_.hidden_size * config_.intermediate_size);
+-    const size_t cols = kt_cols(t);
++    const size_t cols = kt_cols(t, e);
+     const size_t row = kt_rep(e, t) ? cols / kt_iq1mt::QK * kt_iq1mt::T_BLOCK
+                                     : cols * ggml_type_size((ggml_type)kt_type(t)) / ggml_blck_size((ggml_type)kt_type(t));
+     return base + r0 * row;
+@@ -985,16 +1196,39 @@ class LLAMA_MOE_TP {
+   // C (ldc) = m rows of tensor t of expert e at A . n columns of B (the tensor's vec_dot type)
    bool kt_mm(int64_t e, int t, long m, long n, const void* A, const void* B, void* C, long ldc) {
      const int type = kt_type(t);
-     const long cols = (long)kt_cols(t, e);
+-    const long cols = (long)kt_cols(t);
++    const long cols = (long)kt_cols(t, e);
 +    const bool iq1_t = (n == 1 && (type == GGML_TYPE_IQ1_S || type == GGML_TYPE_IQ1_M) && KtExpertCache::hot_repack_auto_mode());
 +    const bool is_rep_mm = kt_rep(e, t);
 +    thread_local uint32_t kt_mm_samp_raw = 0, kt_mm_samp_rep = 0;
@@ -592,7 +634,7 @@
          [[unlikely]] {
        // the probe at load passed this type; a false here is a shape the kernel does not take
        fprintf(stderr, "[kt-kernel] LLAMAFILE: no kernel took tensor %d (type %s, %ld x %ld, %ld columns)\n", t,
-@@ -1104,15 +1325,23 @@
+@@ -1091,15 +1325,23 @@ class LLAMA_MOE_TP {
        const int64_t e = kt_acquired_[i];
        src[i] = {m_local_gate_proj_ + (size_t)e * gb, m_local_up_proj_ + (size_t)e * ub, m_local_down_proj_ + (size_t)e * db};
      }
@@ -622,38 +664,76 @@
      kt_misses_ = 0;
      for (size_t i = 0; i < kt_acquired_.size(); ++i) {
        const int64_t e = kt_acquired_[i];
-@@ -1303,8 +1532,10 @@
-                            (size_t)eo * ggml_type_size((ggml_type)config.down_type) /
+@@ -1182,6 +1424,11 @@ class LLAMA_MOE_TP {
+   ~LLAMA_MOE_TP() { shared_mem_buffer_numa.dealloc(tp_part_idx, this); }
+ 
+   void set_physical_to_logical_map(void* map) { config_.physical_to_logical_map = map; }
++  void set_alt_split(int lo, int hi) {
++    alt_split_ = true;
++    alt_lo_ = lo;
++    alt_hi_ = hi;
++  }
+ 
+   void load_weights(int complete_intermediate_size, int offset) {
+     auto& config = config_;
+@@ -1268,41 +1515,58 @@ class LLAMA_MOE_TP {
+       uint8_t* local_gate_proj = m_local_gate_proj_ + (size_t)i * local_gate_bytes;
+       uint8_t* local_up_proj = m_local_up_proj_ + (size_t)i * local_up_bytes;
+       uint8_t* local_down_proj = m_local_down_proj_ + (size_t)i * local_down_bytes;
++      const int ei = expert_inter(i);
++      const int eo = expert_offset(i, offset);
++      const int64_t gu_elems_i = (int64_t)ei * config.hidden_size;
++      const size_t down_row_bytes_i = (size_t)ei * ggml_type_size((ggml_type)config.down_type) /
++                                      ggml_blck_size((ggml_type)config.down_type);
++      const size_t down_dst_row_bytes_i = (kt_local_rep_ & 4) ? (size_t)(ei / kt_iq1mt::QK) * kt_iq1mt::T_BLOCK
++                                                              : down_row_bytes_i;
+       uint8_t* gate_proj = (uint8_t*)config.gate_proj + lid * gate_expert_bytes +
+-                           offset * config.hidden_size * ggml_type_size((ggml_type)config.gate_type) /
++                           (size_t)eo * config.hidden_size * ggml_type_size((ggml_type)config.gate_type) /
+                                ggml_blck_size((ggml_type)config.gate_type);
+       uint8_t* up_proj = (uint8_t*)config.up_proj + lid * up_expert_bytes +
+-                         offset * config.hidden_size * ggml_type_size((ggml_type)config.up_type) /
++                         (size_t)eo * config.hidden_size * ggml_type_size((ggml_type)config.up_type) /
+                              ggml_blck_size((ggml_type)config.up_type);
+       uint8_t* down_proj = (uint8_t*)config.down_proj + lid * down_expert_bytes +
+-                           offset * ggml_type_size((ggml_type)config.down_type) /
++                           (size_t)eo * ggml_type_size((ggml_type)config.down_type) /
                                 ggml_blck_size((ggml_type)config.down_type);
        if (kt_local_rep_ & 1) {
--        kt_iq1mt::repack_rows(gate_proj, local_gate_proj, (size_t)ei,
+-        kt_iq1mt::repack_rows(gate_proj, local_gate_proj, (size_t)config.intermediate_size,
 -                              (int)(config.hidden_size / kt_iq1mt::QK));
 +        if ((ggml_type)config.gate_type == GGML_TYPE_IQ1_S)
 +          kt_iq1mt::repack_iq1s_rows(gate_proj, local_gate_proj, (size_t)ei, (int)(config.hidden_size / kt_iq1mt::QK));
 +        else
 +          kt_iq1mt::repack_rows(gate_proj, local_gate_proj, (size_t)ei, (int)(config.hidden_size / kt_iq1mt::QK));
        } else if (kernel_gate_type_ != (ggml_type)config.gate_type) {
-         kt_repack_to_iq4_lut(gate_proj, (ggml_type)config.gate_type, (block_iq4_lut*)local_gate_proj, gu_elems_i);
+-        kt_repack_to_iq4_lut(gate_proj, (ggml_type)config.gate_type, (block_iq4_lut*)local_gate_proj, gu_elems);
++        kt_repack_to_iq4_lut(gate_proj, (ggml_type)config.gate_type, (block_iq4_lut*)local_gate_proj, gu_elems_i);
        } else {
-@@ -1312,8 +1543,10 @@
-                gu_elems_i * ggml_type_size((ggml_type)config.gate_type) / ggml_blck_size((ggml_type)config.gate_type));
+         memcpy(local_gate_proj, gate_proj,
+-               gu_elems * ggml_type_size((ggml_type)config.gate_type) / ggml_blck_size((ggml_type)config.gate_type));
++               gu_elems_i * ggml_type_size((ggml_type)config.gate_type) / ggml_blck_size((ggml_type)config.gate_type));
        }
        if (kt_local_rep_ & 2) {
--        kt_iq1mt::repack_rows(up_proj, local_up_proj, (size_t)ei,
+-        kt_iq1mt::repack_rows(up_proj, local_up_proj, (size_t)config.intermediate_size,
 -                              (int)(config.hidden_size / kt_iq1mt::QK));
 +        if ((ggml_type)config.up_type == GGML_TYPE_IQ1_S)
 +          kt_iq1mt::repack_iq1s_rows(up_proj, local_up_proj, (size_t)ei, (int)(config.hidden_size / kt_iq1mt::QK));
 +        else
 +          kt_iq1mt::repack_rows(up_proj, local_up_proj, (size_t)ei, (int)(config.hidden_size / kt_iq1mt::QK));
        } else if (kernel_up_type_ != (ggml_type)config.up_type) {
-         kt_repack_to_iq4_lut(up_proj, (ggml_type)config.up_type, (block_iq4_lut*)local_up_proj, gu_elems_i);
+-        kt_repack_to_iq4_lut(up_proj, (ggml_type)config.up_type, (block_iq4_lut*)local_up_proj, gu_elems);
++        kt_repack_to_iq4_lut(up_proj, (ggml_type)config.up_type, (block_iq4_lut*)local_up_proj, gu_elems_i);
        } else {
-@@ -1322,8 +1555,14 @@
+         memcpy(local_up_proj, up_proj,
+-               gu_elems * ggml_type_size((ggml_type)config.up_type) / ggml_blck_size((ggml_type)config.up_type));
++               gu_elems_i * ggml_type_size((ggml_type)config.up_type) / ggml_blck_size((ggml_type)config.up_type));
        }
        if (kt_local_rep_ & 4) {
-         const int dnb = (int)(ei / kt_iq1mt::QK);
+-        const int dnb = (int)(config.intermediate_size / kt_iq1mt::QK);
 -        for (int j = 0; j < config.hidden_size; ++j) {
--          kt_iq1mt::repack_rows(down_proj + j * down_src_row_bytes, local_down_proj + j * down_dst_row_bytes_i, 1, dnb);
+-          kt_iq1mt::repack_rows(down_proj + j * down_src_row_bytes, local_down_proj + j * down_dst_row_bytes, 1, dnb);
++        const int dnb = (int)(ei / kt_iq1mt::QK);
 +        if ((ggml_type)config.down_type == GGML_TYPE_IQ1_S) {
 +          for (int j = 0; j < config.hidden_size; ++j) {
 +            kt_iq1mt::repack_iq1s_rows(down_proj + j * down_src_row_bytes, local_down_proj + j * down_dst_row_bytes_i, 1, dnb);
@@ -665,3 +745,63 @@
          }
        } else {
          for (int j = 0; j < config.hidden_size; ++j) {
+-          memcpy(local_down_proj + j * down_row_bytes, down_proj + j * down_src_row_bytes, down_row_bytes);
++          memcpy(local_down_proj + j * down_row_bytes_i, down_proj + j * down_src_row_bytes, down_row_bytes_i);
+         }
+       }
+     }, nullptr);
+@@ -1637,6 +1901,9 @@ class LLAMA_MOE_TP {
+             return;
+           }
+           int ith = task_id % nth;
++          if (ith * gu_block >= expert_inter(expert_id)) {
++            return;
++          }
+           kt_cache_wait(expert_id);
+ 
+           void* gate_proj_ptr = kt_rows(expert_id, 0, (size_t)ith * gu_block);
+@@ -1668,6 +1935,7 @@ class LLAMA_MOE_TP {
+           [&](int tid) {
+             int ei = tid / nqb;
+             int bi = tid % nqb;
++            if (bi * dn_blck >= expert_inter(m_expert_id_map_[ei])) return;
+             from_float(s_intermediate_fp32_[ei] + bi * dn_blck,
+                        s_down_input_[ei] + (size_t)bi * dn_tsize, dn_blck, dn_vdt);
+           },
+@@ -1785,7 +2053,7 @@ class LLAMA_MOE_TP {
+           int64_t eid = pcie_eids[p];
+           float ew = pcie_ws[p];
+           pool->do_work_stealing_job(
+-              config_.intermediate_size / gu_block, nullptr,
++              expert_inter(eid) / gu_block, nullptr,
+               [&](int ith) {
+                 kt_mm(eid, 0, gu_block, 1, kt_rows(eid, 0, (size_t)ith * gu_block), gate_input_ptr, s_gate_output_[0] + ith * gu_block, gu_block);
+                 kt_mm(eid, 1, gu_block, 1, kt_rows(eid, 1, (size_t)ith * gu_block), up_input_ptr, s_up_output_[0] + ith * gu_block, gu_block);
+@@ -1795,7 +2063,7 @@ class LLAMA_MOE_TP {
+                   from_float(s_intermediate_fp32_[0] + ith * gu_block, s_down_input_[0] + (size_t)ith * gu_block * dn_tsize / dn_blck, gu_block, dn_vdt);
+               }, nullptr);
+           if (gu_block % dn_blck != 0) {
+-            int nqb = config_.intermediate_size / dn_blck;
++            int nqb = expert_inter(eid) / dn_blck;
+             pool->do_work_stealing_job(nqb, nullptr, [&](int b) {
+               from_float(s_intermediate_fp32_[0] + (size_t)b * dn_blck, s_down_input_[0] + (size_t)b * dn_tsize, dn_blck, dn_vdt);
+             }, nullptr);
+@@ -2091,6 +2359,9 @@ class LLAMA_MOE_TP {
+         [&](int task_id) {
+           int64_t expert_idx = m_expert_id_map_[task_id / nth];
+           int ith = task_id % nth;
++          if (ith * m_block >= expert_inter(expert_idx)) {
++            return;
++          }
+           void* gate_input_ptr = m_local_gate_input_ptr_[expert_idx];
+ 
+           void* gate_proj_ptr = kt_rows(expert_idx, 0, (size_t)ith * m_block);
+@@ -2120,7 +2391,7 @@ class LLAMA_MOE_TP {
+                 m_local_intermediate_fp32_ptr_[expert_idx] + i * config_.intermediate_size + ith * m_block;
+             void* down_input_ptr =
+                 m_local_down_input_ptr_[expert_idx] +
+-                i * config_.intermediate_size *
++                i * expert_inter(expert_idx) *
+                     ggml_type_size(kt_effective_vec_dot_type((ggml_type)config_.down_type)) /
+                     ggml_blck_size(kt_effective_vec_dot_type((ggml_type)config_.down_type)) +
+                 ith * m_block *

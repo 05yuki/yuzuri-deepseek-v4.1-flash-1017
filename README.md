@@ -11,7 +11,7 @@ The December 5, 2026 reports cover one request at a time on two EPYC 7452 CPUs, 
 The checkpoint was on a WD Blue SN5100 2 TB NVMe drive.
 
 **Measured versions:** recipe `092f175`, SGLang `ab8a0456` and Yuzuri `dfeacb8-dirty` (local changes).
-The current recipe pins [05yuki/yuzuri](https://github.com/05yuki/yuzuri) at `5981033` by default (override with `YUZURI_REF=main`).
+The current recipe pins [05yuki/yuzuri](https://github.com/05yuki/yuzuri) at `a78d0a7` by default (override with `YUZURI_REF=main`).
 See [software versions](docs/requirements.md#software) and the individual reports below.
 
 | Metric | [2 GPUs, both sockets](reports/2026-12-05-two-gpus.md) | [1 GPU, both sockets](reports/2026-12-05-one-gpu.md) | [1 GPU, one socket](reports/2026-12-05-one-socket.md) |
@@ -169,7 +169,7 @@ Only one drive was tested. See [storage observations](docs/requirements.md#disk)
 |---|---|
 | SGLang | main at `ab8a0456`, with `patches/sglang-v41/` (six patches) |
 | kt-kernel | KTransformers `ca198c5`, with `patches/kt-*.patch` |
-| Yuzuri | `5981033` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched automatically by `setup.sh` (`YUZURI_REF=main` to track HEAD) |
+| Yuzuri | `a78d0a7` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched automatically by `setup.sh` (`YUZURI_REF=main` to track HEAD) |
 | engram row store | `engram-adapter/`, built by `setup.sh` |
 
 The [six SGLang patches](docs/patches.md) cover attention, KV layouts, engram prefetch, FP8 projections and GGUF loading.

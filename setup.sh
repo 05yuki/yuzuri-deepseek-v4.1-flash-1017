@@ -28,7 +28,7 @@ kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-ca
             kt-kernel-bf16-p12-arena.patch kt-kernel-bf16-mxfp4-prefill.patch
             kt-llamafile-iq1mt-fast.patch kt-llamafile-iq1mt-ram.patch
             kt-llamafile-forward-one.patch kt-llamafile-iqk-avx2-n1.patch
-            kt-gguf-cache-64g.patch kt-pcie-hybrid.patch)
+            kt-gguf-cache-64g.patch kt-pcie-hybrid.patch kt-gguf-cache-hot-repack.patch)
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 mkdir -p third_party build state
 step() { printf '\n== %s\n' "$*"; }
@@ -240,12 +240,13 @@ if [[ -n "$prebuilt" && -n "$mmq_arch" && -f "$prebuilt/mmq/kt_gguf_moe_mmq_$mmq
   echo "MMQ kernels: prebuilt/mmq/kt_gguf_moe_mmq_$mmq_arch.so"
 else
   mmq_tree="$here/build/mmq-src"
-  if [[ ! -f "$mmq_tree/.done" ]]; then
+  mmq_sig="$(sha256sum "$here/lib/llama-mmq.sh" | awk '{print $1}')"
+  if [[ ! -f "$mmq_tree/.done" || "$(cat "$mmq_tree/.done" 2>/dev/null || true)" != "$mmq_sig" ]]; then
     rm -rf "$mmq_tree"
     mkdir -p "$mmq_tree/python/sglang/srt/layers/moe/kt_gguf_moe_mmq/llama_mmq"
     git -C "$mmq_tree" init -q
     bash "$here/lib/llama-mmq.sh" "$mmq_tree"
-    touch "$mmq_tree/.done"
+    printf '%s\n' "$mmq_sig" > "$mmq_tree/.done"
   fi
   fetched=(--fetched-from "$mmq_tree")
 fi

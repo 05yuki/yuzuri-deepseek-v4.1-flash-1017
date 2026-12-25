@@ -1,0 +1,667 @@
+--- a/kt-kernel/operators/llamafile/kt_iq1mt.hpp
++++ b/kt-kernel/operators/llamafile/kt_iq1mt.hpp
+@@ -726,4 +726,152 @@
+     }
+ }
+ 
++
++// ---- IQ1_S 2-bit repack (76 B/block, same T_BLOCK as IQ1_M) & branchless AVX2 GEMM (~2.8x on Zen 2) ----
++constexpr int RAW_BLOCK_IQ1S = 50;
++struct block_raw_iq1s { uint16_t d; uint8_t qs[32]; uint16_t qh[8]; };
++struct block_t_iq1s { uint8_t codes[64]; uint16_t d; uint8_t ls[8]; uint8_t neg_mask; uint8_t pad; };
++static_assert(sizeof(block_raw_iq1s) == RAW_BLOCK_IQ1S && sizeof(block_t_iq1s) == T_BLOCK, "iq1s layouts");
++
++inline void repack_iq1s_rows(const uint8_t* src_bytes, uint8_t* dst_bytes, size_t rows, int nb) {
++    const size_t total = rows * (size_t)nb;
++    const auto* src = reinterpret_cast<const block_raw_iq1s*>(src_bytes);
++    auto* dst = reinterpret_cast<block_t_iq1s*>(dst_bytes);
++    for (size_t b = 0; b < total; ++b) {
++        std::memset(dst[b].codes, 0, 64);
++        dst[b].d = src[b].d;
++        uint8_t nm = 0;
++        for (int ib = 0; ib < 8; ++ib) {
++            const uint16_t qh = src[b].qh[ib];
++            dst[b].ls[ib] = static_cast<uint8_t>(2 * ((qh >> 12) & 7) + 1);
++            if (qh & 0x8000u) nm |= static_cast<uint8_t>(1u << ib);
++            uint64_t g[4];
++            g[0] = kt_iq1s_grid[src[b].qs[4 * ib + 0] | ((qh << 8) & 0x700)];
++            g[1] = kt_iq1s_grid[src[b].qs[4 * ib + 1] | ((qh << 5) & 0x700)];
++            g[2] = kt_iq1s_grid[src[b].qs[4 * ib + 2] | ((qh << 2) & 0x700)];
++            g[3] = kt_iq1s_grid[src[b].qs[4 * ib + 3] | ((qh >> 1) & 0x700)];
++            const auto* gp = reinterpret_cast<const uint8_t*>(g);
++            const int k = ib >> 1;
++            const int base = (ib & 1) * 32;
++            for (int t = 0; t < 32; ++t) {
++                dst[b].codes[base + t] |= static_cast<uint8_t>(gp[t] << (2 * k));
++            }
++        }
++        dst[b].neg_mask = nm;
++        dst[b].pad = 0;
++    }
++}
++
++inline void gemm_iq1s_n1_fast(int m, int nb, const uint8_t* A, size_t a_row, const uint8_t* B, float* C) {
++    alignas(32) static const int8_t sgn_lut[2][32] = {
++        { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
++        {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}
++    };
++    const __m256i lut = _mm256_setr_epi8(-8, 0, 8, 0, 0,0,0,0,0,0,0,0,0,0,0,0, -8, 0, 8, 0, 0,0,0,0,0,0,0,0,0,0,0,0);
++    const __m256i m3 = _mm256_set1_epi8(3);
++    const block_q8K* y = reinterpret_cast<const block_q8K*>(B);
++    union { uint16_t u16; _Float16 f16; } scale;
++
++    for (int i = 0; i < m; ++i) {
++        const auto* x0 = reinterpret_cast<const block_t_iq1s*>(A + (size_t)i * a_row);
++        __m256 acc0 = _mm256_setzero_ps();
++        for (int ib = 0; ib < nb; ++ib) {
++            scale.u16 = x0[ib].d;
++            const float d0 = static_cast<float>(scale.f16) * y[ib].d;
++            __m256i c0a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x0[ib].codes));
++            __m256i c0b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x0[ib].codes) + 1);
++            const uint8_t* ls = x0[ib].ls;
++            const uint32_t nm = x0[ib].neg_mask;
++            const __m256i* q8p = reinterpret_cast<const __m256i*>(y[ib].qs);
++            __m256i sumi0 = _mm256_setzero_si256();
++#pragma GCC unroll 4
++            for (int k = 0; k < 4; ++k) {
++                {
++                    const int j = 2 * k;
++                    const __m256i q8 = _mm256_loadu_si256(q8p + j);
++                    const __m256i sgn = _mm256_load_si256(reinterpret_cast<const __m256i*>(sgn_lut[(nm >> j) & 1]));
++                    const __m256i xq = _mm256_add_epi8(_mm256_shuffle_epi8(lut, _mm256_and_si256(c0a, m3)), sgn);
++                    const __m256i p = _mm256_maddubs_epi16(_mm256_abs_epi8(xq), _mm256_sign_epi8(q8, xq));
++                    sumi0 = _mm256_add_epi32(sumi0, _mm256_madd_epi16(p, _mm256_set1_epi16(ls[j])));
++                    c0a = _mm256_srli_epi16(c0a, 2);
++                }
++                {
++                    const int j = 2 * k + 1;
++                    const __m256i q8 = _mm256_loadu_si256(q8p + j);
++                    const __m256i sgn = _mm256_load_si256(reinterpret_cast<const __m256i*>(sgn_lut[(nm >> j) & 1]));
++                    const __m256i xq = _mm256_add_epi8(_mm256_shuffle_epi8(lut, _mm256_and_si256(c0b, m3)), sgn);
++                    const __m256i p = _mm256_maddubs_epi16(_mm256_abs_epi8(xq), _mm256_sign_epi8(q8, xq));
++                    sumi0 = _mm256_add_epi32(sumi0, _mm256_madd_epi16(p, _mm256_set1_epi16(ls[j])));
++                    c0b = _mm256_srli_epi16(c0b, 2);
++                }
++            }
++            acc0 = _mm256_fmadd_ps(_mm256_set1_ps(d0), _mm256_cvtepi32_ps(sumi0), acc0);
++        }
++        C[i] = 0.125f * hsum8(acc0);
++    }
++}
++
++template <int NY>
++inline void gemm_iq1s_pass(int m, int nb, const uint8_t* A, size_t a_row, const uint8_t* B, size_t b_col, float* C, long ldc) {
++    alignas(32) static const int8_t sgn_lut[2][32] = {
++        { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
++        {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}
++    };
++    const __m256i lut = _mm256_setr_epi8(-8, 0, 8, 0, 0,0,0,0,0,0,0,0,0,0,0,0, -8, 0, 8, 0, 0,0,0,0,0,0,0,0,0,0,0,0);
++    const __m256i m3 = _mm256_set1_epi8(3);
++    union { uint16_t u16; _Float16 f16; } scale;
++
++    for (int i = 0; i < m; ++i) {
++        const auto* x = reinterpret_cast<const block_t_iq1s*>(A + (size_t)i * a_row);
++        __m256 acc[NY];
++        for (int iy = 0; iy < NY; ++iy) acc[iy] = _mm256_setzero_ps();
++        for (int ib = 0; ib < nb; ++ib) {
++            scale.u16 = x[ib].d;
++            const float d = static_cast<float>(scale.f16);
++            const __m256i c0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[ib].codes));
++            const __m256i c1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x[ib].codes) + 1);
++            const uint8_t* ls = x[ib].ls;
++            const uint32_t nm = x[ib].neg_mask;
++            __m256i xq[8], wt[8];
++#pragma GCC unroll 8
++            for (int j = 0; j < 8; ++j) {
++                const __m256i c = (j & 1) ? c1 : c0;
++                const __m256i v = _mm256_and_si256(_mm256_srli_epi16(c, 2 * (j / 2)), m3);
++                const __m256i sgn = _mm256_load_si256(reinterpret_cast<const __m256i*>(sgn_lut[(nm >> j) & 1]));
++                xq[j] = _mm256_add_epi8(_mm256_shuffle_epi8(lut, v), sgn);
++                wt[j] = _mm256_set1_epi16(ls[j]);
++            }
++            for (int iy = 0; iy < NY; ++iy) {
++                const block_q8K* y = reinterpret_cast<const block_q8K*>(B + (size_t)iy * b_col) + ib;
++                __m256i sumi = _mm256_setzero_si256();
++#pragma GCC unroll 8
++                for (int j = 0; j < 8; ++j) {
++                    const __m256i q8 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y->qs) + j);
++                    const __m256i p = _mm256_maddubs_epi16(_mm256_abs_epi8(xq[j]), _mm256_sign_epi8(q8, xq[j]));
++                    sumi = _mm256_add_epi32(sumi, _mm256_madd_epi16(p, wt[j]));
++                }
++                acc[iy] = _mm256_fmadd_ps(_mm256_set1_ps(d * y->d), _mm256_cvtepi32_ps(sumi), acc[iy]);
++            }
++        }
++        for (int iy = 0; iy < NY; ++iy) C[(long)iy * ldc + i] = 0.125f * hsum8(acc[iy]);
++    }
++}
++
++inline void gemm_iq1s(int m, int n, int nb, const uint8_t* A, size_t a_row, const uint8_t* B, size_t b_col, float* C, long ldc) {
++    for (int j0 = 0; j0 < n; j0 += 8) {
++        const uint8_t* b = B + (size_t)j0 * b_col;
++        float* c = C + (long)j0 * ldc;
++        switch (n - j0 >= 8 ? 8 : n - j0) {
++            case 1: gemm_iq1s_n1_fast(m, nb, A, a_row, b, c); break;
++            case 2: gemm_iq1s_pass<2>(m, nb, A, a_row, b, b_col, c, ldc); break;
++            case 3: gemm_iq1s_pass<3>(m, nb, A, a_row, b, b_col, c, ldc); break;
++            case 4: gemm_iq1s_pass<4>(m, nb, A, a_row, b, b_col, c, ldc); break;
++            case 5: gemm_iq1s_pass<5>(m, nb, A, a_row, b, b_col, c, ldc); break;
++            case 6: gemm_iq1s_pass<6>(m, nb, A, a_row, b, b_col, c, ldc); break;
++            case 7: gemm_iq1s_pass<7>(m, nb, A, a_row, b, b_col, c, ldc); break;
++            default: gemm_iq1s_pass<8>(m, nb, A, a_row, b, b_col, c, ldc); break;
++        }
++    }
++}
++
+ }  // namespace kt_iq1mt
+--- a/kt-kernel/operators/llamafile/moe.hpp
++++ b/kt-kernel/operators/llamafile/moe.hpp
+@@ -236,9 +236,11 @@
+     }
+     return set;
+   }
++  int nthreads = 16;
+   KtJobs() {
+     int n = getenv("KT_GGUF_PREFETCH_THREADS") ? atoi(getenv("KT_GGUF_PREFETCH_THREADS")) : 16;
+     n = n < 1 ? 1 : (n > 64 ? 64 : n);
++    nthreads = n;
+     bool pin = false;
+     const cpu_set_t cpus = reader_cpus(pin);
+     if (pin) fprintf(stderr, "[kt-gguf-cache] %d reader threads pinned to %s\n", n, getenv("KT_GGUF_PREFETCH_CPUS"));
+@@ -291,6 +293,8 @@
+     size_t slot_cls = 0;      // the slot's size class (0: the fixed slab)
+     uint8_t rep = 0;          // bit t set when tensor t has a repacked copy (kt_iq1mt)
+     uint8_t hit_cnt = 0;      // second-chance LFU counter for cache eviction
++    uint32_t total_hits = 0;
++    uint64_t born_acc = 0;
+     uint8_t* tdata[3] = {nullptr, nullptr, nullptr};  // the repacked copies
+     std::shared_ptr<std::atomic<int>> left;  // pieces of its reads not done yet (asynchronous acquire)
+     std::list<uint64_t>::iterator at;
+@@ -304,10 +308,104 @@
+   size_t slab_slots = 0;
+   // KT_GGUF_CACHE_IQ1M_T=1 repacks IQ1_M tensors; their entries are larger than the
+   // others, so slots come in size classes of 64 KiB steps, 64 a block
++  size_t rep_used = 0;
++  std::atomic<uint64_t> rep_promotes{0};
++  // Live hardware-agnostic cost-benefit controller (Ghost LRU + measured T_raw/T_rep/T_miss)
++  std::atomic<uint64_t> cpu_raw_ns{0}, cpu_raw_bytes{0}, cpu_rep_ns{0}, cpu_rep_bytes{0};
++  std::atomic<uint64_t> io_pread_ns{0}, io_pread_bytes{0};
++  std::atomic<int> cpu_threads_hint{16};
++  uint64_t decode_acc = 0;
++  uint64_t ghost_hits = 0;
++  std::list<uint64_t> ghost_lru;
++  std::unordered_map<uint64_t, std::list<uint64_t>::iterator> ghost_map;
++
++  void record_cpu_gemv(bool is_rep, uint64_t ns, uint64_t bytes, int nthreads) {
++    if (nthreads > 0) cpu_threads_hint.store(nthreads, std::memory_order_relaxed);
++    if (is_rep) {
++      cpu_rep_ns.fetch_add(ns, std::memory_order_relaxed);
++      cpu_rep_bytes.fetch_add(bytes, std::memory_order_relaxed);
++    } else {
++      cpu_raw_ns.fetch_add(ns, std::memory_order_relaxed);
++      cpu_raw_bytes.fetch_add(bytes, std::memory_order_relaxed);
++    }
++  }
++  size_t ghost_cap() const { return std::max<size_t>(256, map.size() / 4); }
++  void ghost_push(uint64_t key) {
++    auto it = ghost_map.find(key);
++    if (it != ghost_map.end()) {
++      ghost_lru.splice(ghost_lru.begin(), ghost_lru, it->second);
++      return;
++    }
++    ghost_lru.push_front(key);
++    ghost_map[key] = ghost_lru.begin();
++    const size_t cap = ghost_cap();
++    while (ghost_lru.size() > cap) {
++      ghost_map.erase(ghost_lru.back());
++      ghost_lru.pop_back();
++    }
++  }
+   static bool repack_on() {
+     static const bool on = getenv("KT_GGUF_CACHE_IQ1M_T") != nullptr && getenv("KT_GGUF_CACHE_IQ1M_T")[0] == '1';
+     return on;
+   }
++  static bool hot_repack_auto_mode() {
++    static const bool m = []() {
++      const char* e = getenv("KT_GGUF_CACHE_HOT_REPACK");
++      if (!e || e[0] == '0') return false;
++      if (strcmp(e, "auto") == 0) return true;
++      return getenv("KT_GGUF_CACHE_HOT_REPACK_FRAC") == nullptr;
++    }();
++    return m;
++  }
++  static double hot_repack_frac() {
++    static const double frac = []() {
++      const char* e = getenv("KT_GGUF_CACHE_HOT_REPACK");
++      if (!e || e[0] == '0') return 0.0;
++      const char* f = getenv("KT_GGUF_CACHE_HOT_REPACK_FRAC");
++      if (!f) return 0.85;  // auto mode hard safety ceiling only
++      double v = atof(f);
++      return (v > 0.0 && v <= 0.95) ? v : 0.35;
++    }();
++    return frac;
++  }
++  static bool hot_repack_on() { return hot_repack_frac() > 0.0; }
++  static int hot_repack_hits() {
++    static const int h = []() {
++      const char* e = getenv("KT_GGUF_CACHE_HOT_REPACK_HITS");
++      int v = e ? atoi(e) : 2;
++      return v < 1 ? 1 : v;
++    }();
++    return h;
++  }
++  bool should_promote_auto(const Entry& e, size_t raw_total, size_t rep_raw_bytes, size_t extra) const {
++    if (e.total_hits < 2 || raw_total == 0 || rep_raw_bytes == 0) return false;
++    if (rep_used + extra >= (size_t)(budget * 0.85)) return false;
++    // Bootstrap first 16 probe promotions so T_rep is measured on this exact CPU
++    if (rep_promotes.load(std::memory_order_relaxed) < 16) return e.total_hits >= 2;
++    // Wait until Ghost LRU has observed real tail evictions so f_tail is measured, not 0
++    if (ghost_hits < 32) return false;
++    const uint64_t r_ns = cpu_raw_ns.load(std::memory_order_relaxed);
++    const uint64_t r_b = cpu_raw_bytes.load(std::memory_order_relaxed);
++    const uint64_t p_ns = cpu_rep_ns.load(std::memory_order_relaxed);
++    const uint64_t p_b = cpu_rep_bytes.load(std::memory_order_relaxed);
++    const uint64_t i_ns = io_pread_ns.load(std::memory_order_relaxed);
++    const uint64_t i_b = io_pread_bytes.load(std::memory_order_relaxed);
++    if (r_b == 0 || p_b == 0 || i_b == 0) return false;
++    const double ns_per_b_raw = (double)r_ns / (double)r_b;
++    const double ns_per_b_rep = (double)p_ns / (double)p_b;
++    if (ns_per_b_raw <= ns_per_b_rep) return false;
++    if (e.total_hits < 3) return false;
++    const int c_thr = std::max(1, cpu_threads_hint.load(std::memory_order_relaxed));
++    const double dt_cpu = ((double)rep_raw_bytes / (double)c_thr) * (ns_per_b_raw - ns_per_b_rep);
++    // Effective NVMe parallel read queue is bounded by actual concurrent IO readers (at most 4 per drive)
++    const double io_conc = (double)std::min(4, std::max(1, jobs.nthreads));
++    const double t_miss = ((double)raw_total * (double)i_ns) / ((double)i_b * io_conc);
++    const uint64_t age = std::max<uint64_t>(decode_acc - e.born_acc, std::max<size_t>(256, map.size()));
++    const double f_hot = (double)e.total_hits / (double)age;
++    const double f_tail = (double)(ghost_hits + 1) / ((double)std::max<uint64_t>(1, decode_acc) * (double)std::max<size_t>(1, ghost_cap()));
++    const double slot_ratio = (double)extra / (double)std::max<size_t>(1, e.bytes);
++    return (f_hot * dt_cpu) > (slot_ratio * f_tail * t_miss);
++  }
+   // Opt-in pinned contiguous arena for 64 GiB cache Direct DMA (KT_PCIE_CACHE_PIN=1)
+   uint8_t* pinned_arena_ = nullptr;
+   size_t pinned_arena_size_ = 0;
+@@ -367,7 +465,7 @@
+ 
+   std::unordered_map<size_t, std::vector<uint8_t*>> slab_cls;
+   static size_t slot_class(size_t need) { return (need + 65535) & ~size_t(65535); }
+-  uint8_t* slab_take_cls(size_t need) {
++  uint8_t* slab_take_cls(size_t need, bool allow_spill = true) {
+     const size_t cls = slot_class(need);
+     auto& fl = slab_cls[cls];
+     if (fl.empty()) {
+@@ -376,8 +474,11 @@
+       if (pinned_arena_ok_ && pinned_arena_used_ + blk_sz <= pinned_arena_size_) {
+         blk = pinned_arena_ + pinned_arena_used_;
+         pinned_arena_used_ += blk_sz;
++      } else if (pinned_arena_ok_ && !allow_spill) {
++        return nullptr;
+       } else {
+         if (posix_memalign(&blk, 4096, blk_sz) != 0) return nullptr;
++        madvise(blk, blk_sz, MADV_HUGEPAGE);
+       }
+       for (int i = 15; i >= 0; --i) fl.push_back((uint8_t*)blk + (size_t)i * cls);
+       slab_slots += 16;
+@@ -387,11 +488,15 @@
+     return sl;
+   }
+   void slot_give_back(uint8_t* sl, size_t cls) {
+-    if (cls) slab_cls[cls].push_back(sl);
+-    else slab_free.push_back(sl);
++    auto& fl = cls ? slab_cls[cls] : slab_free;
++    if (hot_repack_on() && !pinned_arena_ok_ && fl.size() >= 16) {
++      const size_t sz = cls ? cls : slot_bytes;
++      if (sz > 0) madvise(sl, sz, MADV_DONTNEED);
++    }
++    fl.push_back(sl);
+   }
+-  uint8_t* slab_take(size_t need) {
+-    if (!getenv("KT_GGUF_CACHE_SLOT_MIB")) return slab_take_cls(need);
++  uint8_t* slab_take(size_t need, bool allow_spill = true) {
++    if (!getenv("KT_GGUF_CACHE_SLOT_MIB")) return slab_take_cls(need, allow_spill);
+     if (slot_bytes == 0) {
+       const char* sm = getenv("KT_GGUF_CACHE_SLOT_MIB");
+       slot_bytes = sm ? (size_t)atof(sm) * (size_t(1) << 20) : (need * 5 / 4 + 4095) & ~size_t(4095);
+@@ -482,6 +587,7 @@
+       const int fdd = m->fd_direct, fd = m->fd;
+       if (left) left->fetch_add(1, std::memory_order_relaxed);
+       out.push_back([this, dst, at, k, fdd, fd, left] {
++        const auto pt0 = std::chrono::steady_clock::now();
+         size_t got = 0;
+         while (got < k) {
+           ssize_t r = fdd >= 0 ? pread(fdd, dst + got, k - got, at + got) : -1;
+@@ -489,7 +595,10 @@
+           if (r <= 0) break;
+           got += size_t(r);
+         }
++        const auto pt1 = std::chrono::steady_clock::now();
+         read_bytes.fetch_add(got, std::memory_order_relaxed);
++        io_pread_bytes.fetch_add(got, std::memory_order_relaxed);
++        io_pread_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(pt1 - pt0).count(), std::memory_order_relaxed);
+         if (left) left->fetch_sub(1, std::memory_order_release);
+       });
+     }
+@@ -499,15 +608,17 @@
+   // an IQ1_M tensor of `rows` rows (n raw bytes) read with O_DIRECT into a scratch buffer
+   // a piece of rows at a time: the raw rows go to [at, at + n) and their repacked copy (rows * nb * 76 bytes) to
+   // tdata, after them (at: the slot, or a fresh buffer for both)
+-  static size_t rep_bytes(size_t n, int rows) {
+-    return (size_t)rows * (n / (size_t)rows / kt_iq1mt::RAW_BLOCK) * kt_iq1mt::T_BLOCK;
++  static size_t rep_bytes(size_t n, int rows, bool is_iq1s = false) {
++    const int raw_blk = is_iq1s ? kt_iq1mt::RAW_BLOCK_IQ1S : kt_iq1mt::RAW_BLOCK;
++    return (size_t)rows * (n / (size_t)rows / raw_blk) * kt_iq1mt::T_BLOCK;
+   }
+-  bool plan_read_rep(const uint8_t* src, size_t n, int rows, uint8_t*& mem, uint8_t*& data, uint8_t*& tdata,
++  bool plan_read_rep(const uint8_t* src, size_t n, int rows, bool is_iq1s, uint8_t*& mem, uint8_t*& data, uint8_t*& tdata,
+                      std::vector<std::function<void()>>& out, uint8_t* at, std::shared_ptr<std::atomic<int>> left) {
+     const FileMap* m = find(src);
+     if (!m || m->fd < 0 || rows <= 0) return false;
++    const int raw_blk = is_iq1s ? kt_iq1mt::RAW_BLOCK_IQ1S : kt_iq1mt::RAW_BLOCK;
+     const size_t row_raw = n / (size_t)rows;
+-    const int nb = (int)(row_raw / kt_iq1mt::RAW_BLOCK);
++    const int nb = (int)(row_raw / raw_blk);
+     const size_t row_t = (size_t)nb * kt_iq1mt::T_BLOCK;
+     void* buf = at;
+     if (!buf && posix_memalign(&buf, 4096, (size_t)rows * row_t) != 0) return false;
+@@ -529,7 +640,7 @@
+       uint8_t* dst = tdata + (size_t)r0 * row_t;
+       const int fdd = m->fd_direct, fd = m->fd;
+       if (left) left->fetch_add(1, std::memory_order_relaxed);
+-      out.push_back([this, dst, off, lo, len, r0, r1, nb, fdd, fd, left] {
++      out.push_back([this, dst, off, lo, len, r0, r1, nb, fdd, fd, left, is_iq1s] {
+         void* tmp = nullptr;
+         if (posix_memalign(&tmp, 4096, len) == 0) {
+           size_t got = 0;
+@@ -540,7 +651,10 @@
+             got += size_t(r);
+           }
+           read_bytes.fetch_add(got, std::memory_order_relaxed);
+-          kt_iq1mt::repack_rows((const uint8_t*)tmp + (off - lo), dst, (size_t)(r1 - r0), nb);
++          if (is_iq1s)
++            kt_iq1mt::repack_iq1s_rows((const uint8_t*)tmp + (off - lo), dst, (size_t)(r1 - r0), nb);
++          else
++            kt_iq1mt::repack_rows((const uint8_t*)tmp + (off - lo), dst, (size_t)(r1 - r0), nb);
+           free(tmp);
+         }
+         if (left) left->fetch_sub(1, std::memory_order_release);
+@@ -562,8 +676,10 @@
+         if (e.hit_cnt == 0 || ++scanned >= 64) {
+           auto vic = (e.hit_cnt == 0) ? it : fb;
+           Entry& ve = map[*vic];
++          if (ve.rep) rep_used = (rep_used >= ve.bytes) ? (rep_used - ve.bytes) : 0;
+           entry_free(ve);
+           used -= ve.bytes;
++          ghost_push(*vic);
+           map.erase(*vic);
+           lru.erase(vic);
+           freed = true;
+@@ -576,8 +692,10 @@
+       if (!freed) {
+         if (fb != lru.end()) {
+           Entry& ve = map[*fb];
++          if (ve.rep) rep_used = (rep_used >= ve.bytes) ? (rep_used - ve.bytes) : 0;
+           entry_free(ve);
+           used -= ve.bytes;
++          ghost_push(*fb);
+           map.erase(*fb);
+           lru.erase(fb);
+           continue;
+@@ -591,7 +709,7 @@
+   void acquire(uint64_t layer_key, const int64_t* ids, int n, uint8_t* const src[][3], const size_t bytes[3],
+                uint8_t* out[][3], bool keep = true, bool async = false,
+                std::shared_ptr<std::atomic<int>>* left = nullptr, const int* rep_rows = nullptr,
+-               uint8_t* rep_out = nullptr) {
++               uint8_t* rep_out = nullptr, const bool* rep_iq1s = nullptr) {
+     const auto tl0 = std::chrono::steady_clock::now();
+     std::lock_guard<std::mutex> lk(mu);
+     const auto tl1 = std::chrono::steady_clock::now();
+@@ -603,10 +721,80 @@
+       if (f != map.end()) {
+         Entry& e = f->second;
+         if (keep) {
++          decode_acc++;
+           lru.splice(lru.begin(), lru, e.at);  // a wide forward leaves the decode order alone
+           if (e.hit_cnt < 15) e.hit_cnt++;
++          e.total_hits++;
++        }
++        const bool was_unpinned = (e.pins == 0);
++        e.pins++;
++        bool do_prom = false;
++        size_t tb[3] = {bytes[0], bytes[1], bytes[2]};
++        size_t need = 0, extra = 0;
++        if (keep && was_unpinned && hot_repack_on() && !e.rep &&
++            rep_rows && (rep_rows[0] > 0 || rep_rows[1] > 0 || rep_rows[2] > 0) &&
++            (!e.left || e.left->load(std::memory_order_acquire) == 0)) {
++          size_t rep_raw_b = 0;
++          for (int t = 0; t < 3; ++t) {
++            if (rep_rows[t] > 0) {
++              tb[t] = rep_bytes(bytes[t], rep_rows[t], rep_iq1s && rep_iq1s[t]);
++              rep_raw_b += bytes[t];
++            }
++          }
++          need = tb[0] + tb[1] + tb[2] + 3 * 8192;
++          extra = need > e.bytes ? (need - e.bytes) : 0;
++          if (hot_repack_auto_mode()) {
++            do_prom = should_promote_auto(e, bytes[0] + bytes[1] + bytes[2], rep_raw_b, extra);
++          } else {
++            do_prom = (e.hit_cnt >= hot_repack_hits() && rep_used < (size_t)(budget * hot_repack_frac()));
++          }
++        }
++        if (do_prom) {
++          if (extra > 0) evict_for(extra);
++          uint8_t* nslot = slab_take(need, /*allow_spill=*/false);
++          const size_t ncls = (nslot && !getenv("KT_GGUF_CACHE_SLOT_MIB")) ? slot_class(need) : 0;
++          if (!nslot && pinned_arena_ok_) { do_prom = false; }
++          uint8_t* nmem[3] = {nullptr, nullptr, nullptr};
++          uint8_t* ndata[3] = {nullptr, nullptr, nullptr};
++          uint8_t* ntdata[3] = {nullptr, nullptr, nullptr};
++          uint8_t nrep = 0;
++          bool ok = true;
++          size_t o = 0;
++          if (!do_prom) ok = false;
++          for (int t = 0; t < 3 && ok; ++t) {
++            uint8_t* dst = nslot ? (nslot + o) : nullptr;
++            if (!dst) {
++              if (posix_memalign((void**)&nmem[t], 4096, tb[t]) != 0) { ok = false; break; }
++              dst = nmem[t];
++            }
++            if (rep_rows[t] > 0) {
++              const bool is1s = rep_iq1s && rep_iq1s[t];
++              const size_t rblk = is1s ? kt_iq1mt::RAW_BLOCK_IQ1S : kt_iq1mt::RAW_BLOCK;
++              const size_t nb = bytes[t] / ((size_t)rep_rows[t] * rblk);
++              if (is1s) kt_iq1mt::repack_iq1s_rows(e.data[t], dst, (size_t)rep_rows[t], nb);
++              else kt_iq1mt::repack_rows(e.data[t], dst, (size_t)rep_rows[t], nb);
++              ntdata[t] = dst;
++              nrep |= (uint8_t)(1 << t);
++            } else {
++              memcpy(dst, e.data[t], bytes[t]);
++              ndata[t] = dst;
++            }
++            o += (tb[t] + 8191) & ~size_t(4095);
++          }
++          if (ok) {
++            const size_t old_b = e.bytes;
++            const size_t new_b = nslot ? (ncls ? ncls : slot_bytes) : need;
++            entry_free(e);
++            e.slot = nslot; e.slot_cls = ncls; e.bytes = new_b; e.rep = nrep;
++            for (int t = 0; t < 3; ++t) { e.mem[t] = nmem[t]; e.data[t] = ndata[t]; e.tdata[t] = ntdata[t]; }
++            used = used - old_b + new_b;
++            rep_used += new_b;
++            rep_promotes.fetch_add(1, std::memory_order_relaxed);
++          } else {
++            if (nslot) slot_give_back(nslot, ncls);
++            else for (int t = 0; t < 3; ++t) free(nmem[t]);
++          }
+         }
+-        if (e.pins++ == 0) {}
+         for (int t = 0; t < 3; ++t) out[i][t] = (e.rep >> t) & 1 ? e.tdata[t] : e.data[t];
+         if (rep_out) rep_out[i] = e.rep;
+         // an entry another forward is still reading (its reads were asynchronous): wait on its counter
+@@ -617,9 +805,10 @@
+       if (left) left[i] = nullptr;
+       if (rep_out) rep_out[i] = 0;
+       // a repacked tensor stores only its 76-byte kt_iq1mt rows (no duplicate raw copy)
++      const bool miss_rep = repack_on();
+       size_t tb[3];
+       for (int t = 0; t < 3; ++t)
+-        tb[t] = rep_rows && rep_rows[t] > 0 ? rep_bytes(bytes[t], rep_rows[t]) : bytes[t];
++        tb[t] = (miss_rep && rep_rows && rep_rows[t] > 0) ? rep_bytes(bytes[t], rep_rows[t], rep_iq1s && rep_iq1s[t]) : bytes[t];
+       const size_t need = tb[0] + tb[1] + tb[2] + 3 * 8192;
+       Entry e;
+       if (keep) {
+@@ -631,8 +820,8 @@
+       bool ok = true;
+       size_t o = 0;
+       for (int t = 0; t < 3 && ok; ++t) {
+-        if (rep_rows && rep_rows[t] > 0) {
+-          ok = plan_read_rep(src[i][t], bytes[t], rep_rows[t], e.mem[t], e.data[t], e.tdata[t], reads,
++        if (miss_rep && rep_rows && rep_rows[t] > 0) {
++          ok = plan_read_rep(src[i][t], bytes[t], rep_rows[t], rep_iq1s && rep_iq1s[t], e.mem[t], e.data[t], e.tdata[t], reads,
+                              e.slot ? e.slot + o : nullptr, e.left);
+           if (ok) e.rep |= (uint8_t)(1 << t);
+         } else {
+@@ -654,6 +843,15 @@
+         misses.fetch_add(1, std::memory_order_relaxed);
+         continue;
+       }
++      decode_acc++;
++      auto git = ghost_map.find(key);
++      if (git != ghost_map.end()) {
++        ghost_hits++;
++        ghost_lru.erase(git->second);
++        ghost_map.erase(git);
++      }
++      e.born_acc = decode_acc;
++      e.total_hits = 1;
+       e.bytes = e.slot ? (e.slot_cls ? e.slot_cls : slot_bytes) : need;
+       e.pins = 1;
+       lru.push_front(key);
+@@ -914,9 +1112,9 @@
+     kernel_gate_type_ = repack_target((ggml_type)config.gate_type);
+     kernel_up_type_ = repack_target((ggml_type)config.up_type);
+     if (iq1m_repack_on() && !(zerocopy_requested() && kt_expert_cache().on())) {
+-      if ((ggml_type)config.gate_type == GGML_TYPE_IQ1_M) kt_local_rep_ |= 1;
+-      if ((ggml_type)config.up_type == GGML_TYPE_IQ1_M) kt_local_rep_ |= 2;
+-      if ((ggml_type)config.down_type == GGML_TYPE_IQ1_M) kt_local_rep_ |= 4;
++      if ((ggml_type)config.gate_type == GGML_TYPE_IQ1_M || (ggml_type)config.gate_type == GGML_TYPE_IQ1_S) kt_local_rep_ |= 1;
++      if ((ggml_type)config.up_type == GGML_TYPE_IQ1_M || (ggml_type)config.up_type == GGML_TYPE_IQ1_S) kt_local_rep_ |= 2;
++      if ((ggml_type)config.down_type == GGML_TYPE_IQ1_M || (ggml_type)config.down_type == GGML_TYPE_IQ1_S) kt_local_rep_ |= 4;
+     }
+     // KT_GGUF_ZEROCOPY=1: no arenas yet; load_weights points at the file mapping where the layouts agree
+     if (!zerocopy_requested()) alloc_arenas();
+@@ -999,15 +1197,38 @@
+   bool kt_mm(int64_t e, int t, long m, long n, const void* A, const void* B, void* C, long ldc) {
+     const int type = kt_type(t);
+     const long cols = (long)kt_cols(t, e);
++    const bool iq1_t = (n == 1 && (type == GGML_TYPE_IQ1_S || type == GGML_TYPE_IQ1_M) && KtExpertCache::hot_repack_auto_mode());
++    const bool is_rep_mm = kt_rep(e, t);
++    thread_local uint32_t kt_mm_samp_raw = 0, kt_mm_samp_rep = 0;
++    uint32_t& scnt = is_rep_mm ? kt_mm_samp_rep : kt_mm_samp_raw;
++    const bool do_samp = iq1_t && ((scnt < 64) || ((scnt & 63u) == 0u));
++    if (iq1_t) scnt++;
++    const auto mm_t0 = do_samp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+     if (kt_rep(e, t)) {
+       const int nb = (int)(cols / kt_iq1mt::QK);
+-      kt_iq1mt::gemm((int)m, (int)n, nb, (const uint8_t*)A, (size_t)nb * kt_iq1mt::T_BLOCK, (const uint8_t*)B,
+-                     (size_t)nb * sizeof(kt_iq1mt::block_q8K), (float*)C, ldc);
++      if (type == GGML_TYPE_IQ1_S) {
++        kt_iq1mt::gemm_iq1s((int)m, (int)n, nb, (const uint8_t*)A, (size_t)nb * kt_iq1mt::T_BLOCK, (const uint8_t*)B,
++                            (size_t)nb * sizeof(kt_iq1mt::block_q8K), (float*)C, ldc);
++      } else {
++        kt_iq1mt::gemm((int)m, (int)n, nb, (const uint8_t*)A, (size_t)nb * kt_iq1mt::T_BLOCK, (const uint8_t*)B,
++                       (size_t)nb * sizeof(kt_iq1mt::block_q8K), (float*)C, ldc);
++      }
++      if (do_samp) {
++        const auto mm_t1 = std::chrono::steady_clock::now();
++        const uint64_t rb = (uint64_t)m * (uint64_t)(cols * ggml_type_size((ggml_type)type) / ggml_blck_size((ggml_type)type));
++        kt_expert_cache().record_cpu_gemv(true, std::chrono::duration_cast<std::chrono::nanoseconds>(mm_t1 - mm_t0).count(), rb, config_.pool ? config_.pool->get_thread_num() : 16);
++      }
+       return true;
+     }
+     const long k = cols / ggml_blck_size((ggml_type)type);
+-    if (!llamafile_sgemm(m, n, k, A, k, B, k, C, ldc, 0, 1, GGML_TASK_TYPE_COMPUTE, type,
+-                         ggml_internal_get_type_traits((ggml_type)type).vec_dot_type, GGML_TYPE_F32, GGML_PREC_DEFAULT))
++    const bool ok_mm = llamafile_sgemm(m, n, k, A, k, B, k, C, ldc, 0, 1, GGML_TASK_TYPE_COMPUTE, type,
++                         ggml_internal_get_type_traits((ggml_type)type).vec_dot_type, GGML_TYPE_F32, GGML_PREC_DEFAULT);
++    if (ok_mm && do_samp) {
++      const auto mm_t1 = std::chrono::steady_clock::now();
++      const uint64_t rb = (uint64_t)m * (uint64_t)(cols * ggml_type_size((ggml_type)type) / ggml_blck_size((ggml_type)type));
++      kt_expert_cache().record_cpu_gemv(false, std::chrono::duration_cast<std::chrono::nanoseconds>(mm_t1 - mm_t0).count(), rb, config_.pool ? config_.pool->get_thread_num() : 16);
++    }
++    if (!ok_mm)
+         [[unlikely]] {
+       // the probe at load passed this type; a false here is a shape the kernel does not take
+       fprintf(stderr, "[kt-kernel] LLAMAFILE: no kernel took tensor %d (type %s, %ld x %ld, %ld columns)\n", t,
+@@ -1104,15 +1325,23 @@
+       const int64_t e = kt_acquired_[i];
+       src[i] = {m_local_gate_proj_ + (size_t)e * gb, m_local_up_proj_ + (size_t)e * ub, m_local_down_proj_ + (size_t)e * db};
+     }
+-    // the IQ1_M tensors repacked as they are read (KT_GGUF_CACHE_IQ1M_T=1)
+-    const bool rp = KtExpertCache::repack_on();
+-    const int rep_rows[3] = {rp && config_.gate_type == GGML_TYPE_IQ1_M ? (int)config_.intermediate_size : 0,
+-                             rp && config_.up_type == GGML_TYPE_IQ1_M ? (int)config_.intermediate_size : 0,
+-                             rp && config_.down_type == GGML_TYPE_IQ1_M ? (int)config_.hidden_size : 0};
++    // IQ1_M / IQ1_S tensors repacked as they are read (KT_GGUF_CACHE_IQ1M_T=1)
++    const bool rp = KtExpertCache::repack_on() || KtExpertCache::hot_repack_on();
++    const bool is_rep_t[3] = {
++        config_.gate_type == GGML_TYPE_IQ1_M || config_.gate_type == GGML_TYPE_IQ1_S,
++        config_.up_type == GGML_TYPE_IQ1_M || config_.up_type == GGML_TYPE_IQ1_S,
++        config_.down_type == GGML_TYPE_IQ1_M || config_.down_type == GGML_TYPE_IQ1_S,
++    };
++    const int rep_rows[3] = {rp && is_rep_t[0] ? (int)config_.intermediate_size : 0,
++                             rp && is_rep_t[1] ? (int)config_.intermediate_size : 0,
++                             rp && is_rep_t[2] ? (int)config_.hidden_size : 0};
++    const bool rep_iq1s[3] = {config_.gate_type == GGML_TYPE_IQ1_S,
++                              config_.up_type == GGML_TYPE_IQ1_S,
++                              config_.down_type == GGML_TYPE_IQ1_S};
+     std::vector<uint8_t> rep_out(kt_acquired_.size(), 0);
+     c.acquire((uint64_t)config_.layer_idx, kt_acquired_.data(), (int)kt_acquired_.size(),
+               reinterpret_cast<uint8_t* const(*)[3]>(src.data()), bytes, reinterpret_cast<uint8_t*(*)[3]>(out.data()),
+-              rows < c.keep_rows, async, left.data(), rep_rows, rep_out.data());
++              rows < c.keep_rows, async, left.data(), rep_rows, rep_out.data(), rep_iq1s);
+     kt_misses_ = 0;
+     for (size_t i = 0; i < kt_acquired_.size(); ++i) {
+       const int64_t e = kt_acquired_[i];
+@@ -1303,8 +1532,10 @@
+                            (size_t)eo * ggml_type_size((ggml_type)config.down_type) /
+                                ggml_blck_size((ggml_type)config.down_type);
+       if (kt_local_rep_ & 1) {
+-        kt_iq1mt::repack_rows(gate_proj, local_gate_proj, (size_t)ei,
+-                              (int)(config.hidden_size / kt_iq1mt::QK));
++        if ((ggml_type)config.gate_type == GGML_TYPE_IQ1_S)
++          kt_iq1mt::repack_iq1s_rows(gate_proj, local_gate_proj, (size_t)ei, (int)(config.hidden_size / kt_iq1mt::QK));
++        else
++          kt_iq1mt::repack_rows(gate_proj, local_gate_proj, (size_t)ei, (int)(config.hidden_size / kt_iq1mt::QK));
+       } else if (kernel_gate_type_ != (ggml_type)config.gate_type) {
+         kt_repack_to_iq4_lut(gate_proj, (ggml_type)config.gate_type, (block_iq4_lut*)local_gate_proj, gu_elems_i);
+       } else {
+@@ -1312,8 +1543,10 @@
+                gu_elems_i * ggml_type_size((ggml_type)config.gate_type) / ggml_blck_size((ggml_type)config.gate_type));
+       }
+       if (kt_local_rep_ & 2) {
+-        kt_iq1mt::repack_rows(up_proj, local_up_proj, (size_t)ei,
+-                              (int)(config.hidden_size / kt_iq1mt::QK));
++        if ((ggml_type)config.up_type == GGML_TYPE_IQ1_S)
++          kt_iq1mt::repack_iq1s_rows(up_proj, local_up_proj, (size_t)ei, (int)(config.hidden_size / kt_iq1mt::QK));
++        else
++          kt_iq1mt::repack_rows(up_proj, local_up_proj, (size_t)ei, (int)(config.hidden_size / kt_iq1mt::QK));
+       } else if (kernel_up_type_ != (ggml_type)config.up_type) {
+         kt_repack_to_iq4_lut(up_proj, (ggml_type)config.up_type, (block_iq4_lut*)local_up_proj, gu_elems_i);
+       } else {
+@@ -1322,8 +1555,14 @@
+       }
+       if (kt_local_rep_ & 4) {
+         const int dnb = (int)(ei / kt_iq1mt::QK);
+-        for (int j = 0; j < config.hidden_size; ++j) {
+-          kt_iq1mt::repack_rows(down_proj + j * down_src_row_bytes, local_down_proj + j * down_dst_row_bytes_i, 1, dnb);
++        if ((ggml_type)config.down_type == GGML_TYPE_IQ1_S) {
++          for (int j = 0; j < config.hidden_size; ++j) {
++            kt_iq1mt::repack_iq1s_rows(down_proj + j * down_src_row_bytes, local_down_proj + j * down_dst_row_bytes_i, 1, dnb);
++          }
++        } else {
++          for (int j = 0; j < config.hidden_size; ++j) {
++            kt_iq1mt::repack_rows(down_proj + j * down_src_row_bytes, local_down_proj + j * down_dst_row_bytes_i, 1, dnb);
++          }
+         }
+       } else {
+         for (int j = 0; j < config.hidden_size; ++j) {

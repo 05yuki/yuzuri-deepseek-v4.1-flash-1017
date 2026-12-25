@@ -71,7 +71,7 @@ jobs:
                    kt-kernel-decode-tasks kt-kernel-mxfp4-e8m0-arena kt-kernel-nvfp4-scale-codes \
                    kt-kernel-backend-by-launch kt-kernel-bf16-p12-arena kt-kernel-bf16-mxfp4-prefill \
                    kt-llamafile-iq1mt-fast kt-llamafile-iq1mt-ram kt-llamafile-forward-one kt-llamafile-iqk-avx2-n1 \
-                   kt-gguf-cache-64g kt-pcie-hybrid; do
+                   kt-gguf-cache-64g kt-pcie-hybrid kt-gguf-cache-hot-repack; do
             git apply --whitespace=nowarn "../patches/$p.patch"
           done
           llama=$(git ls-tree HEAD third_party/llama.cpp | awk '{print $3}')

@@ -1,7 +1,8 @@
 diff --git a/kt-kernel/ext_bindings.cpp b/kt-kernel/ext_bindings.cpp
+index ab9a630..5b3a703 100644
 --- a/kt-kernel/ext_bindings.cpp
 +++ b/kt-kernel/ext_bindings.cpp
-@@ -1225,6 +1225,7 @@
+@@ -1308,6 +1308,7 @@ PYBIND11_MODULE(kt_kernel_ext, m) {
        .value("IQ1_M", GGML_TYPE_IQ1_M)
        .value("BF16", GGML_TYPE_BF16)
        .value("MXFP4", GGML_TYPE_MXFP4)
@@ -10,9 +11,10 @@ diff --git a/kt-kernel/ext_bindings.cpp b/kt-kernel/ext_bindings.cpp
        .value("IQ4_LUT3S", GGML_TYPE_IQ4_LUT3S)
        .value("IQ4_LUT3X", GGML_TYPE_IQ4_LUT3X)
 diff --git a/kt-kernel/python/utils/loader.py b/kt-kernel/python/utils/loader.py
+index 7395af8..694103d 100644
 --- a/kt-kernel/python/utils/loader.py
 +++ b/kt-kernel/python/utils/loader.py
-@@ -21,6 +21,7 @@
+@@ -23,6 +23,7 @@ from gguf.gguf_reader import GGUFReader
  # MXFP4 is upstream 39, Q2_0 (2-bit {-1,0,1,2}, fp16 scale per 64) is upstream 42.
  _EXTRA_GGML_TYPES_BY_ID = {
      39: ("MXFP4", (32, 1 + 16)),
@@ -21,9 +23,10 @@ diff --git a/kt-kernel/python/utils/loader.py b/kt-kernel/python/utils/loader.py
  }
  _EXTRA_GGML_QUANT_SIZES = {name: sizes for name, sizes in _EXTRA_GGML_TYPES_BY_ID.values()}
 diff --git a/third_party/llamafile/iqk_mul_mat.inc b/third_party/llamafile/iqk_mul_mat.inc
+index f88d442..bf4360e 100644
 --- a/third_party/llamafile/iqk_mul_mat.inc
 +++ b/third_party/llamafile/iqk_mul_mat.inc
-@@ -3398,6 +3398,53 @@
+@@ -3396,6 +3396,53 @@ void mul_mat_mxfp4_q8_0_T(int n, const void * vx, size_t bx, const DataInfo& inf
  // unpacked to element order through 16-bit lanes (shift left by a per-position
  // factor, then a common shift right), minus one gives signed int8 in -1..2,
  // and SignedDot does the rest.
@@ -77,7 +80,7 @@ diff --git a/third_party/llamafile/iqk_mul_mat.inc b/third_party/llamafile/iqk_m
  struct Q2_0_Kernel {};
  
  struct Q2_0_Unpack {
-@@ -3670,6 +3717,16 @@
+@@ -3668,6 +3715,16 @@ template <typename Dequantizer> void MulMat::set_functions(MulMat& m) {
              m.funcs[7] = mul_mat_iq4xs_q8_K_signed<8>;
          }
  #endif
@@ -94,7 +97,7 @@ diff --git a/third_party/llamafile/iqk_mul_mat.inc b/third_party/llamafile/iqk_m
          else if constexpr (std::is_same_v<Dequantizer, Q2_0_Kernel>) {
              m.funcs[0] = mul_mat_q2_0_q8_0_T<1>;
              m.funcs[1] = mul_mat_q2_0_q8_0_T<2>;
-@@ -4124,6 +4181,10 @@
+@@ -4122,6 +4179,10 @@ bool MulMat::set_mul_mat(int typeA, int typeB, int ne00, MulMat& mm, int Ny) {
              MulMat::set_functions<MXFP4_Unpacker>(mm);
              expected_typeB = GGML_TYPE_Q8_0;
              break;

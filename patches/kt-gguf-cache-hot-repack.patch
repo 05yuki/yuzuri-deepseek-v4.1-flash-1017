@@ -156,10 +156,10 @@ index dff89fe..7928fa5 100644
 +
  }  // namespace kt_iq1mt
 diff --git a/kt-kernel/operators/llamafile/moe.hpp b/kt-kernel/operators/llamafile/moe.hpp
-index 554053e..03df361 100644
+index fb79562..be78c10 100644
 --- a/kt-kernel/operators/llamafile/moe.hpp
 +++ b/kt-kernel/operators/llamafile/moe.hpp
-@@ -236,9 +236,11 @@ struct KtJobs {
+@@ -407,9 +407,11 @@ struct KtJobs {
      }
      return set;
    }
@@ -171,7 +171,7 @@ index 554053e..03df361 100644
      bool pin = false;
      const cpu_set_t cpus = reader_cpus(pin);
      if (pin) fprintf(stderr, "[kt-gguf-cache] %d reader threads pinned to %s\n", n, getenv("KT_GGUF_PREFETCH_CPUS"));
-@@ -291,6 +293,8 @@ struct KtExpertCache {
+@@ -462,6 +464,8 @@ struct KtExpertCache {
      size_t slot_cls = 0;      // the slot's size class (0: the fixed slab)
      uint8_t rep = 0;          // bit t set when tensor t has a repacked copy (kt_iq1mt)
      uint8_t hit_cnt = 0;      // second-chance LFU counter for cache eviction
@@ -180,7 +180,7 @@ index 554053e..03df361 100644
      uint8_t* tdata[3] = {nullptr, nullptr, nullptr};  // the repacked copies
      std::shared_ptr<std::atomic<int>> left;  // pieces of its reads not done yet (asynchronous acquire)
      std::list<uint64_t>::iterator at;
-@@ -304,10 +308,104 @@ struct KtExpertCache {
+@@ -475,10 +479,104 @@ struct KtExpertCache {
    size_t slab_slots = 0;
    // KT_GGUF_CACHE_IQ1M_T=1 repacks IQ1_M tensors; their entries are larger than the
    // others, so slots come in size classes of 64 KiB steps, 64 a block
@@ -285,7 +285,7 @@ index 554053e..03df361 100644
    // Opt-in pinned contiguous arena for 64 GiB cache Direct DMA (KT_PCIE_CACHE_PIN=1)
    uint8_t* pinned_arena_ = nullptr;
    size_t pinned_arena_size_ = 0;
-@@ -367,31 +465,39 @@ struct KtExpertCache {
+@@ -538,31 +636,39 @@ struct KtExpertCache {
  
    std::unordered_map<size_t, std::vector<uint8_t*>> slab_cls;
    static size_t slot_class(size_t need) { return (need + 65535) & ~size_t(65535); }
@@ -333,7 +333,7 @@ index 554053e..03df361 100644
      if (slot_bytes == 0) {
        const char* sm = getenv("KT_GGUF_CACHE_SLOT_MIB");
        slot_bytes = sm ? (size_t)atof(sm) * (size_t(1) << 20) : (need * 5 / 4 + 4095) & ~size_t(4095);
-@@ -482,6 +588,7 @@ struct KtExpertCache {
+@@ -653,6 +759,7 @@ struct KtExpertCache {
        const int fdd = m->fd_direct, fd = m->fd;
        if (left) left->fetch_add(1, std::memory_order_relaxed);
        out.push_back([this, dst, at, k, fdd, fd, left] {
@@ -341,7 +341,7 @@ index 554053e..03df361 100644
          size_t got = 0;
          while (got < k) {
            ssize_t r = fdd >= 0 ? pread(fdd, dst + got, k - got, at + got) : -1;
-@@ -489,7 +596,10 @@ struct KtExpertCache {
+@@ -660,7 +767,10 @@ struct KtExpertCache {
            if (r <= 0) break;
            got += size_t(r);
          }
@@ -352,7 +352,7 @@ index 554053e..03df361 100644
          if (left) left->fetch_sub(1, std::memory_order_release);
        });
      }
-@@ -499,15 +609,17 @@ struct KtExpertCache {
+@@ -670,15 +780,17 @@ struct KtExpertCache {
    // an IQ1_M tensor of `rows` rows (n raw bytes) read with O_DIRECT into a scratch buffer
    // a piece of rows at a time: the raw rows go to [at, at + n) and their repacked copy (rows * nb * 76 bytes) to
    // tdata, after them (at: the slot, or a fresh buffer for both)
@@ -374,7 +374,7 @@ index 554053e..03df361 100644
      const size_t row_t = (size_t)nb * kt_iq1mt::T_BLOCK;
      void* buf = at;
      if (!buf && posix_memalign(&buf, 4096, (size_t)rows * row_t) != 0) return false;
-@@ -529,7 +641,7 @@ struct KtExpertCache {
+@@ -700,7 +812,7 @@ struct KtExpertCache {
        uint8_t* dst = tdata + (size_t)r0 * row_t;
        const int fdd = m->fd_direct, fd = m->fd;
        if (left) left->fetch_add(1, std::memory_order_relaxed);
@@ -383,7 +383,7 @@ index 554053e..03df361 100644
          void* tmp = nullptr;
          if (posix_memalign(&tmp, 4096, len) == 0) {
            size_t got = 0;
-@@ -540,7 +652,10 @@ struct KtExpertCache {
+@@ -711,7 +823,10 @@ struct KtExpertCache {
              got += size_t(r);
            }
            read_bytes.fetch_add(got, std::memory_order_relaxed);
@@ -395,7 +395,7 @@ index 554053e..03df361 100644
            free(tmp);
          }
          if (left) left->fetch_sub(1, std::memory_order_release);
-@@ -562,8 +677,10 @@ struct KtExpertCache {
+@@ -733,8 +848,10 @@ struct KtExpertCache {
          if (e.hit_cnt == 0 || ++scanned >= 64) {
            auto vic = (e.hit_cnt == 0) ? it : fb;
            Entry& ve = map[*vic];
@@ -406,7 +406,7 @@ index 554053e..03df361 100644
            map.erase(*vic);
            lru.erase(vic);
            freed = true;
-@@ -576,8 +693,10 @@ struct KtExpertCache {
+@@ -747,8 +864,10 @@ struct KtExpertCache {
        if (!freed) {
          if (fb != lru.end()) {
            Entry& ve = map[*fb];
@@ -417,7 +417,7 @@ index 554053e..03df361 100644
            map.erase(*fb);
            lru.erase(fb);
            continue;
-@@ -591,7 +710,7 @@ struct KtExpertCache {
+@@ -762,7 +881,7 @@ struct KtExpertCache {
    void acquire(uint64_t layer_key, const int64_t* ids, int n, uint8_t* const src[][3], const size_t bytes[3],
                 uint8_t* out[][3], bool keep = true, bool async = false,
                 std::shared_ptr<std::atomic<int>>* left = nullptr, const int* rep_rows = nullptr,
@@ -426,7 +426,7 @@ index 554053e..03df361 100644
      const auto tl0 = std::chrono::steady_clock::now();
      std::lock_guard<std::mutex> lk(mu);
      const auto tl1 = std::chrono::steady_clock::now();
-@@ -603,10 +722,80 @@ struct KtExpertCache {
+@@ -774,10 +893,80 @@ struct KtExpertCache {
        if (f != map.end()) {
          Entry& e = f->second;
          if (keep) {
@@ -508,7 +508,7 @@ index 554053e..03df361 100644
          for (int t = 0; t < 3; ++t) out[i][t] = (e.rep >> t) & 1 ? e.tdata[t] : e.data[t];
          if (rep_out) rep_out[i] = e.rep;
          // an entry another forward is still reading (its reads were asynchronous): wait on its counter
-@@ -617,9 +806,10 @@ struct KtExpertCache {
+@@ -788,9 +977,10 @@ struct KtExpertCache {
        if (left) left[i] = nullptr;
        if (rep_out) rep_out[i] = 0;
        // a repacked tensor stores only its 76-byte kt_iq1mt rows (no duplicate raw copy)
@@ -520,7 +520,7 @@ index 554053e..03df361 100644
        const size_t need = tb[0] + tb[1] + tb[2] + 3 * 8192;
        Entry e;
        if (keep) {
-@@ -631,8 +821,8 @@ struct KtExpertCache {
+@@ -802,8 +992,8 @@ struct KtExpertCache {
        bool ok = true;
        size_t o = 0;
        for (int t = 0; t < 3 && ok; ++t) {
@@ -531,7 +531,7 @@ index 554053e..03df361 100644
                               e.slot ? e.slot + o : nullptr, e.left);
            if (ok) e.rep |= (uint8_t)(1 << t);
          } else {
-@@ -654,6 +844,15 @@ struct KtExpertCache {
+@@ -825,6 +1015,15 @@ struct KtExpertCache {
          misses.fetch_add(1, std::memory_order_relaxed);
          continue;
        }
@@ -547,7 +547,7 @@ index 554053e..03df361 100644
        e.bytes = e.slot ? (e.slot_cls ? e.slot_cls : slot_bytes) : need;
        e.pins = 1;
        lru.push_front(key);
-@@ -747,6 +946,19 @@ class LLAMA_MOE_TP {
+@@ -918,6 +1117,19 @@ class LLAMA_MOE_TP {
   private:
    GeneralMOEConfig config_;
    int tp_part_idx;
@@ -567,7 +567,7 @@ index 554053e..03df361 100644
  
    uint8_t* m_local_gate_proj_ = nullptr;  // [expert_num * intermediate_size * hidden_size ( /32 if quantized)]
    uint8_t* m_local_up_proj_ = nullptr;    // [expert_num * intermediate_size * hidden_size ( /32 if quantized)]
-@@ -901,9 +1113,22 @@ class LLAMA_MOE_TP {
+@@ -1072,9 +1284,22 @@ class LLAMA_MOE_TP {
      kernel_gate_type_ = repack_target((ggml_type)config.gate_type);
      kernel_up_type_ = repack_target((ggml_type)config.up_type);
      if (iq1m_repack_on() && !(zerocopy_requested() && kt_expert_cache().on())) {
@@ -593,7 +593,7 @@ index 554053e..03df361 100644
      }
      // KT_GGUF_ZEROCOPY=1: no arenas yet; load_weights points at the file mapping where the layouts agree
      if (!zerocopy_requested()) alloc_arenas();
-@@ -923,6 +1148,25 @@ class LLAMA_MOE_TP {
+@@ -1094,6 +1319,25 @@ class LLAMA_MOE_TP {
      static const bool on = getenv("KT_IQ_REPACK") == nullptr || getenv("KT_IQ_REPACK")[0] != '0';
      return on;
    }
@@ -619,7 +619,7 @@ index 554053e..03df361 100644
    uint8_t kt_local_rep_ = 0;  // bit t set when RAM-resident arena t is repacked with kt_iq1mt
  
    static bool zerocopy_requested() {
-@@ -930,6 +1174,7 @@ class LLAMA_MOE_TP {
+@@ -1101,6 +1345,7 @@ class LLAMA_MOE_TP {
      return on;
    }
    bool zerocopy_ = false;
@@ -627,7 +627,7 @@ index 554053e..03df361 100644
    // KT_GGUF_EXPERT_CACHE: the bases of the experts the running forward uses (the cache's buffers)
    std::vector<uint8_t*> kt_gate_ptr_, kt_up_ptr_, kt_down_ptr_;
    std::vector<int64_t> kt_acquired_;
-@@ -971,13 +1216,13 @@ class LLAMA_MOE_TP {
+@@ -1142,13 +1387,13 @@ class LLAMA_MOE_TP {
      return kt_cache_on_ ? (!kt_rep_.empty() && ((kt_rep_[e] >> t) & 1)) : (((kt_local_rep_ >> t) & 1) != 0);
    }
    int kt_type(int t) const { return t == 0 ? config_.gate_type : t == 1 ? config_.up_type : config_.down_type; }
@@ -643,7 +643,7 @@ index 554053e..03df361 100644
      const size_t row = kt_rep(e, t) ? cols / kt_iq1mt::QK * kt_iq1mt::T_BLOCK
                                      : cols * ggml_type_size((ggml_type)kt_type(t)) / ggml_blck_size((ggml_type)kt_type(t));
      return base + r0 * row;
-@@ -985,16 +1230,39 @@ class LLAMA_MOE_TP {
+@@ -1156,16 +1401,39 @@ class LLAMA_MOE_TP {
    // C (ldc) = m rows of tensor t of expert e at A . n columns of B (the tensor's vec_dot type)
    bool kt_mm(int64_t e, int t, long m, long n, const void* A, const void* B, void* C, long ldc) {
      const int type = kt_type(t);
@@ -688,7 +688,7 @@ index 554053e..03df361 100644
          [[unlikely]] {
        // the probe at load passed this type; a false here is a shape the kernel does not take
        fprintf(stderr, "[kt-kernel] LLAMAFILE: no kernel took tensor %d (type %s, %ld x %ld, %ld columns)\n", t,
-@@ -1091,15 +1359,23 @@ class LLAMA_MOE_TP {
+@@ -1286,15 +1554,23 @@ class LLAMA_MOE_TP {
        const int64_t e = kt_acquired_[i];
        src[i] = {m_local_gate_proj_ + (size_t)e * gb, m_local_up_proj_ + (size_t)e * ub, m_local_down_proj_ + (size_t)e * db};
      }
@@ -718,7 +718,7 @@ index 554053e..03df361 100644
      kt_misses_ = 0;
      for (size_t i = 0; i < kt_acquired_.size(); ++i) {
        const int64_t e = kt_acquired_[i];
-@@ -1182,6 +1458,11 @@ class LLAMA_MOE_TP {
+@@ -1377,6 +1653,11 @@ class LLAMA_MOE_TP {
    ~LLAMA_MOE_TP() { shared_mem_buffer_numa.dealloc(tp_part_idx, this); }
  
    void set_physical_to_logical_map(void* map) { config_.physical_to_logical_map = map; }
@@ -730,7 +730,7 @@ index 554053e..03df361 100644
  
    void load_weights(int complete_intermediate_size, int offset) {
      auto& config = config_;
-@@ -1268,41 +1549,58 @@ class LLAMA_MOE_TP {
+@@ -1463,41 +1744,58 @@ class LLAMA_MOE_TP {
        uint8_t* local_gate_proj = m_local_gate_proj_ + (size_t)i * local_gate_bytes;
        uint8_t* local_up_proj = m_local_up_proj_ + (size_t)i * local_up_bytes;
        uint8_t* local_down_proj = m_local_down_proj_ + (size_t)i * local_down_bytes;
@@ -804,7 +804,7 @@ index 554053e..03df361 100644
          }
        }
      }, nullptr);
-@@ -1637,6 +1935,9 @@ class LLAMA_MOE_TP {
+@@ -1978,6 +2276,9 @@ class LLAMA_MOE_TP {
              return;
            }
            int ith = task_id % nth;
@@ -814,7 +814,7 @@ index 554053e..03df361 100644
            kt_cache_wait(expert_id);
  
            void* gate_proj_ptr = kt_rows(expert_id, 0, (size_t)ith * gu_block);
-@@ -1668,6 +1969,7 @@ class LLAMA_MOE_TP {
+@@ -2009,6 +2310,7 @@ class LLAMA_MOE_TP {
            [&](int tid) {
              int ei = tid / nqb;
              int bi = tid % nqb;
@@ -822,7 +822,7 @@ index 554053e..03df361 100644
              from_float(s_intermediate_fp32_[ei] + bi * dn_blck,
                         s_down_input_[ei] + (size_t)bi * dn_tsize, dn_blck, dn_vdt);
            },
-@@ -1785,7 +2087,7 @@ class LLAMA_MOE_TP {
+@@ -2115,7 +2417,7 @@ class LLAMA_MOE_TP {
            int64_t eid = pcie_eids[p];
            float ew = pcie_ws[p];
            pool->do_work_stealing_job(
@@ -831,7 +831,7 @@ index 554053e..03df361 100644
                [&](int ith) {
                  kt_mm(eid, 0, gu_block, 1, kt_rows(eid, 0, (size_t)ith * gu_block), gate_input_ptr, s_gate_output_[0] + ith * gu_block, gu_block);
                  kt_mm(eid, 1, gu_block, 1, kt_rows(eid, 1, (size_t)ith * gu_block), up_input_ptr, s_up_output_[0] + ith * gu_block, gu_block);
-@@ -1795,7 +2097,7 @@ class LLAMA_MOE_TP {
+@@ -2125,7 +2427,7 @@ class LLAMA_MOE_TP {
                    from_float(s_intermediate_fp32_[0] + ith * gu_block, s_down_input_[0] + (size_t)ith * gu_block * dn_tsize / dn_blck, gu_block, dn_vdt);
                }, nullptr);
            if (gu_block % dn_blck != 0) {
@@ -840,7 +840,7 @@ index 554053e..03df361 100644
              pool->do_work_stealing_job(nqb, nullptr, [&](int b) {
                from_float(s_intermediate_fp32_[0] + (size_t)b * dn_blck, s_down_input_[0] + (size_t)b * dn_tsize, dn_blck, dn_vdt);
              }, nullptr);
-@@ -2091,6 +2393,9 @@ class LLAMA_MOE_TP {
+@@ -2421,6 +2723,9 @@ class LLAMA_MOE_TP {
          [&](int task_id) {
            int64_t expert_idx = m_expert_id_map_[task_id / nth];
            int ith = task_id % nth;
@@ -850,7 +850,7 @@ index 554053e..03df361 100644
            void* gate_input_ptr = m_local_gate_input_ptr_[expert_idx];
  
            void* gate_proj_ptr = kt_rows(expert_idx, 0, (size_t)ith * m_block);
-@@ -2120,7 +2425,7 @@ class LLAMA_MOE_TP {
+@@ -2450,7 +2755,7 @@ class LLAMA_MOE_TP {
                  m_local_intermediate_fp32_ptr_[expert_idx] + i * config_.intermediate_size + ith * m_block;
              void* down_input_ptr =
                  m_local_down_input_ptr_[expert_idx] +
@@ -859,7 +859,7 @@ index 554053e..03df361 100644
                      ggml_type_size(kt_effective_vec_dot_type((ggml_type)config_.down_type)) /
                      ggml_blck_size(kt_effective_vec_dot_type((ggml_type)config_.down_type)) +
                  ith * m_block *
-@@ -2302,6 +2607,27 @@ class TP_MOE<LLAMA_MOE_TP> : public TP_MOE_Common<LLAMA_MOE_TP> {
+@@ -2632,6 +2937,27 @@ class TP_MOE<LLAMA_MOE_TP> : public TP_MOE_Common<LLAMA_MOE_TP> {
        this->tps[tp_id]->set_physical_to_logical_map(this->config.physical_to_logical_map);
        this->tps[tp_id]->load_weights(this->config.intermediate_size, tp_offsets[tp_id]);
      });

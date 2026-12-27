@@ -1,8 +1,8 @@
 diff --git a/kt-kernel/python/experts_base.py b/kt-kernel/python/experts_base.py
-index 88f9a33..e03330c 100644
+index e0464fc..d54fdb2 100644
 --- a/kt-kernel/python/experts_base.py
 +++ b/kt-kernel/python/experts_base.py
-@@ -560,7 +560,8 @@ class BaseMoEWrapper(_MoEBase, ABC):
+@@ -564,7 +564,8 @@ class BaseMoEWrapper(_MoEBase, ABC):
          hidden_states: torch.Tensor,
          topk_ids: torch.Tensor,
          topk_weights: torch.Tensor,
@@ -12,7 +12,7 @@ index 88f9a33..e03330c 100644
          """D2H copy into pinned CPU buffers; return deferred ids and buffer handles."""
          self._check_qlen_fits_cpp_buffers(hidden_states)
          flat_hidden_states = hidden_states.view(-1, hidden_states.shape[-1])
-@@ -579,19 +580,35 @@ class BaseMoEWrapper(_MoEBase, ABC):
+@@ -583,19 +584,35 @@ class BaseMoEWrapper(_MoEBase, ABC):
          next_slot = (current_slot + 1) % KExpertsCPUBuffer.buffer_depth
          bsz_slot_tensor = bsz_tensor_cpu[current_slot]
  
@@ -60,7 +60,7 @@ index 88f9a33..e03330c 100644
  
          buffers = (
              input_tensor_cpu,
-@@ -749,6 +766,7 @@ class BaseMoEWrapper(_MoEBase, ABC):
+@@ -806,6 +823,7 @@ class BaseMoEWrapper(_MoEBase, ABC):
          topk_ids: torch.Tensor,
          topk_weights: torch.Tensor,
          cuda_stream,
@@ -68,7 +68,7 @@ index 88f9a33..e03330c 100644
      ):
          """
          Submit forward inference task to CPU (non-blocking).
-@@ -760,7 +778,7 @@ class BaseMoEWrapper(_MoEBase, ABC):
+@@ -817,7 +835,7 @@ class BaseMoEWrapper(_MoEBase, ABC):
              cuda_stream: CUDA stream for synchronization
          """
          _immediate_ids, deferred_ids, _buffers, current_slot, next_slot = self._prepare_forward_cpu_buffers(

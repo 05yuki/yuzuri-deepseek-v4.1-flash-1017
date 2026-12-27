@@ -373,10 +373,10 @@ index 0000000000..623b0e87d8
 +        dim=0,
 +    )
 diff --git a/python/sglang/srt/layers/attention/deepseek_v4_backend.py b/python/sglang/srt/layers/attention/deepseek_v4_backend.py
-index 8eeee55e39..23c4ec3344 100644
+index 8a766193e9..ff04fc85c6 100644
 --- a/python/sglang/srt/layers/attention/deepseek_v4_backend.py
 +++ b/python/sglang/srt/layers/attention/deepseek_v4_backend.py
-@@ -258,8 +258,14 @@ def _pad_last_dim(x: T, multiples_of: int = PAGE_INDEX_ALIGNED_SIZE) -> T:
+@@ -264,8 +264,14 @@ def _pad_last_dim(x: T, multiples_of: int = PAGE_INDEX_ALIGNED_SIZE) -> T:
      return F.pad(x, pad=(0, target_size - curr_size), mode="constant", value=-1)
  
  
@@ -392,7 +392,7 @@ index 8eeee55e39..23c4ec3344 100644
          return None
      from sglang.kernels.ops.attention.flash_mla_interface import get_mla_metadata
  
-@@ -3099,6 +3105,7 @@ class DeepseekV4AttnBackend(
+@@ -3158,6 +3164,7 @@ class DeepseekV4AttnBackend(
              and forward_batch.forward_mode.is_extend_without_speculative()
              and (not cp_active or cp_sparse_prefill)
              and not get_platform().is_sm120
@@ -400,7 +400,7 @@ index 8eeee55e39..23c4ec3344 100644
              and self.forward_metadata.late_layer_tail is None
              and (
                  cp_sparse_prefill
-@@ -4579,7 +4586,24 @@ class DeepseekV4AttnBackend(
+@@ -4816,7 +4823,24 @@ class DeepseekV4AttnBackend(
                      extra_topk_lengths,
                  )
  
@@ -426,3 +426,6 @@ index 8eeee55e39..23c4ec3344 100644
                  from sglang.kernels.ops.attention.flash_mla_sm120 import (
                      SM120_DECODE_MAX_TOKENS,
                      flash_mla_with_kvcache_sm120,
+-- 
+2.53.0
+

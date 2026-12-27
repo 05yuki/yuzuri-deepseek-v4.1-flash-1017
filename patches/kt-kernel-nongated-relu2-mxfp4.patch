@@ -1,0 +1,783 @@
+diff --git a/kt-kernel/ext_bindings.cpp b/kt-kernel/ext_bindings.cpp
+index e123ebd..f1d9238 100644
+--- a/kt-kernel/ext_bindings.cpp
++++ b/kt-kernel/ext_bindings.cpp
+@@ -1113,6 +1113,7 @@ PYBIND11_MODULE(kt_kernel_ext, m) {
+       .def_readwrite("swiglu_limit", &GeneralMOEConfig::swiglu_limit)
+       .def_readwrite("swiglu_alpha", &GeneralMOEConfig::swiglu_alpha)
+       .def_readwrite("activation_type", &GeneralMOEConfig::activation_type)
++      .def_readwrite("is_gated", &GeneralMOEConfig::is_gated)
+ 
+       ;
+ 
+diff --git a/kt-kernel/operators/avx2/moe_base.hpp b/kt-kernel/operators/avx2/moe_base.hpp
+index 351cca5..4d730c1 100644
+--- a/kt-kernel/operators/avx2/moe_base.hpp
++++ b/kt-kernel/operators/avx2/moe_base.hpp
+@@ -223,15 +223,19 @@ class AVX2_MOE_BASE {
+     if (use_expert_shm) {
+       expert_arenas_.push_back(make_expert_arena(
+           buffer_b_scale_size(config_.intermediate_size, config_.hidden_size), config_.expert_num, "kt_gate_s"));
+-      expert_arenas_.push_back(make_expert_arena(
+-          buffer_b_scale_size(config_.intermediate_size, config_.hidden_size), config_.expert_num, "kt_up_s"));
++      if (config_.is_gated) {
++        expert_arenas_.push_back(make_expert_arena(
++            buffer_b_scale_size(config_.intermediate_size, config_.hidden_size), config_.expert_num, "kt_up_s"));
++      }
+       expert_arenas_.push_back(make_expert_arena(
+           buffer_b_scale_size(config_.hidden_size, config_.intermediate_size), config_.expert_num, "kt_down_s"));
+     } else if (use_full_shm) {
+       expert_arenas_.push_back(make_expert_arena(
+           buffer_b_required_size(config_.intermediate_size, config_.hidden_size), config_.expert_num, "kt_gate_w"));
+-      expert_arenas_.push_back(make_expert_arena(
+-          buffer_b_required_size(config_.intermediate_size, config_.hidden_size), config_.expert_num, "kt_up_w"));
++      if (config_.is_gated) {
++        expert_arenas_.push_back(make_expert_arena(
++            buffer_b_required_size(config_.intermediate_size, config_.hidden_size), config_.expert_num, "kt_up_w"));
++      }
+       expert_arenas_.push_back(make_expert_arena(
+           buffer_b_required_size(config_.hidden_size, config_.intermediate_size), config_.expert_num, "kt_down_w"));
+     }
+@@ -244,25 +248,30 @@ class AVX2_MOE_BASE {
+       down_bc_.push_back(make_buffer_c(config_.max_len, config_.hidden_size, nullptr));
+       if (kt_cache_mode) {
+         gate_bb_.push_back(make_buffer_b_scale_only(config_.intermediate_size, config_.hidden_size, nullptr));
+-        up_bb_.push_back(make_buffer_b_scale_only(config_.intermediate_size, config_.hidden_size, nullptr));
++        up_bb_.push_back(config_.is_gated
++                             ? make_buffer_b_scale_only(config_.intermediate_size, config_.hidden_size, nullptr)
++                             : nullptr);
+         down_bb_.push_back(make_buffer_b_scale_only(config_.hidden_size, config_.intermediate_size, nullptr));
+         continue;
+       }
+ 
+-      void *gate_bb_ptr, *up_bb_ptr, *down_bb_ptr;
++      void *gate_bb_ptr, *up_bb_ptr = nullptr, *down_bb_ptr;
+       if (use_expert_shm || use_full_shm) {
++        const size_t down_arena_idx = config_.is_gated ? 2 : 1;
+         gate_bb_ptr = expert_arenas_[0].base + i * expert_arenas_[0].stride;
+-        up_bb_ptr = expert_arenas_[1].base + i * expert_arenas_[1].stride;
+-        down_bb_ptr = expert_arenas_[2].base + i * expert_arenas_[2].stride;
++        if (config_.is_gated) up_bb_ptr = expert_arenas_[1].base + i * expert_arenas_[1].stride;
++        down_bb_ptr = expert_arenas_[down_arena_idx].base + i * expert_arenas_[down_arena_idx].stride;
+       } else {
+         gate_bb_ptr = std::aligned_alloc(
+             64, (buffer_b_required_size(config_.intermediate_size, config_.hidden_size) + 63) & ~63ULL);
+         if (!gate_bb_ptr) throw std::runtime_error("aligned_alloc failed for gate BufferB");
+         owned_aligned_allocs_.push_back(gate_bb_ptr);
+-        up_bb_ptr = std::aligned_alloc(
+-            64, (buffer_b_required_size(config_.intermediate_size, config_.hidden_size) + 63) & ~63ULL);
+-        if (!up_bb_ptr) throw std::runtime_error("aligned_alloc failed for up BufferB");
+-        owned_aligned_allocs_.push_back(up_bb_ptr);
++        if (config_.is_gated) {
++          up_bb_ptr = std::aligned_alloc(
++              64, (buffer_b_required_size(config_.intermediate_size, config_.hidden_size) + 63) & ~63ULL);
++          if (!up_bb_ptr) throw std::runtime_error("aligned_alloc failed for up BufferB");
++          owned_aligned_allocs_.push_back(up_bb_ptr);
++        }
+         down_bb_ptr = std::aligned_alloc(
+             64, (buffer_b_required_size(config_.hidden_size, config_.intermediate_size) + 63) & ~63ULL);
+         if (!down_bb_ptr) throw std::runtime_error("aligned_alloc failed for down BufferB");
+@@ -270,11 +279,15 @@ class AVX2_MOE_BASE {
+       }
+       if (use_expert_shm) {
+         gate_bb_.push_back(make_buffer_b_scale_only(config_.intermediate_size, config_.hidden_size, gate_bb_ptr));
+-        up_bb_.push_back(make_buffer_b_scale_only(config_.intermediate_size, config_.hidden_size, up_bb_ptr));
++        up_bb_.push_back(config_.is_gated
++                             ? make_buffer_b_scale_only(config_.intermediate_size, config_.hidden_size, up_bb_ptr)
++                             : nullptr);
+         down_bb_.push_back(make_buffer_b_scale_only(config_.hidden_size, config_.intermediate_size, down_bb_ptr));
+       } else {
+         gate_bb_.push_back(make_buffer_b(config_.intermediate_size, config_.hidden_size, gate_bb_ptr));
+-        up_bb_.push_back(make_buffer_b(config_.intermediate_size, config_.hidden_size, up_bb_ptr));
++        up_bb_.push_back(config_.is_gated
++                             ? make_buffer_b(config_.intermediate_size, config_.hidden_size, up_bb_ptr)
++                             : nullptr);
+         down_bb_.push_back(make_buffer_b(config_.hidden_size, config_.intermediate_size, down_bb_ptr));
+       }
+     }
+@@ -482,13 +495,14 @@ class AVX2_MOE_BASE {
+         activated_expert = kt_first;
+         if (activated_expert == 0) continue;
+       }
+-      // Gate + Up GEMM
++      // Gate + Up GEMM (single projection when !config_.is_gated)
+       int nth = T::recommended_nth(config_.intermediate_size);
++      const int proj_count = config_.is_gated ? 2 : 1;
+       pool->do_work_stealing_job(
+-          nth * activated_expert * 2, [](int) { T::config(); },
+-          [this, nth, qlen](int task_id2) {
+-            int task_id = task_id2 / 2;
+-            bool do_up = task_id2 % 2;
++          nth * activated_expert * proj_count, [](int) { T::config(); },
++          [this, nth, qlen, proj_count](int task_id2) {
++            int task_id = (proj_count == 2) ? (task_id2 / 2) : task_id2;
++            bool do_up = (proj_count == 2) ? ((task_id2 % 2) != 0) : false;
+             int expert_idx = m_expert_id_map_[task_id / nth];
+             int ith = task_id % nth;
+             derived()->do_gate_up_gemm(do_up, expert_idx, ith, nth, qlen);
+@@ -609,10 +623,12 @@ class AVX2_MOE_BASE {
+         gate_bc_pool_ptr =
+             (void*)((uintptr_t)gate_bc_pool_ptr + align64(buffer_c_required_size(max_m, config_.intermediate_size)));
+ 
+-        up_bc_[expert_idx]->max_m = max_m;
+-        up_bc_[expert_idx]->set_data(up_bc_pool_ptr);
+-        up_bc_pool_ptr =
+-            (void*)((uintptr_t)up_bc_pool_ptr + align64(buffer_c_required_size(max_m, config_.intermediate_size)));
++        if (config_.is_gated) {
++          up_bc_[expert_idx]->max_m = max_m;
++          up_bc_[expert_idx]->set_data(up_bc_pool_ptr);
++          up_bc_pool_ptr =
++              (void*)((uintptr_t)up_bc_pool_ptr + align64(buffer_c_required_size(max_m, config_.intermediate_size)));
++        }
+       }
+ 
+       down_ba_[expert_idx]->max_m = max_m;
+@@ -684,15 +700,18 @@ class AVX2_MOE_BASE {
+     }
+     if constexpr (has_fused_gate_up_decode()) {
+       if (activated_expert > 0) run_fused_gate_up_decode(activated_expert, qlen);
++    } else if (try_fused_nongated_relu2_decode(activated_expert, nth, qlen)) {
++      // Single-barrier non-gated clamped-ReLU2 decode completed into down_ba_.
+     } else {
+-      kt_decode_tasks(kt_tasks, activated_expert * 2, 2, config_.intermediate_size, nth, kt_tail);
++      const int proj_count = config_.is_gated ? 2 : 1;
++      kt_decode_tasks(kt_tasks, activated_expert * proj_count, proj_count, config_.intermediate_size, nth, kt_tail);
+       const KtDecodeTask* kt_tp = kt_tasks.data();
+       pool->do_work_stealing_job(
+           (int)kt_tasks.size(), [](int) { T::config(); },
+-          [this, kt_tp, qlen](int task_id2) {
++          [this, kt_tp, qlen, proj_count](int task_id2) {
+             const KtDecodeTask t = kt_tp[task_id2];
+-            bool do_up = t.mat % 2;
+-            int expert_idx = m_expert_id_map_[t.mat / 2];
++            bool do_up = (proj_count == 2) ? ((t.mat % 2) != 0) : false;
++            int expert_idx = m_expert_id_map_[(proj_count == 2) ? (t.mat / 2) : t.mat];
+             derived()->do_gate_up_gemm(do_up, expert_idx, t.ith, t.nth, qlen);
+             if (do_up) {
+               up_bc_[expert_idx]->to_mat(qlen, m_local_up_output_ptr_[expert_idx], t.ith, t.nth);
+@@ -845,14 +864,52 @@ class AVX2_MOE_BASE {
+   }
+ 
+   // Routed-expert activation — AVX2: process 8 BF16 elements at a time.
++  bool try_fused_nongated_relu2_decode(int activated_expert, int nth, int qlen) {
++    if constexpr (std::is_same_v<std::decay_t<decltype(down_ba_[0]->data)>, ggml_bf16_t*>) {
++      if (!config_.is_gated && qlen == 1 && config_.activation_type == MOE_ACTIVATION_RELU2) {
++        if constexpr (requires { down_ba_[0]->perm_m; }) {
++          for (int i = 0; i < activated_expert; i++) {
++            down_ba_[m_expert_id_map_[i]]->perm_m = 0;
++          }
++        }
++        auto pool = config_.pool->get_subpool(tp_part_idx);
++        const float swiglu_limit = config_.swiglu_limit;
++        pool->do_work_stealing_job(
++            nth * activated_expert, [](int) { T::config(); },
++            [this, nth, swiglu_limit](int task_id) {
++              int expert_idx = m_expert_id_map_[task_id / nth];
++              int ith = task_id % nth;
++              derived()->do_gate_up_gemm(false, expert_idx, ith, nth, 1);
++              gate_bc_[expert_idx]->to_mat(1, down_ba_[expert_idx]->data, ith, nth);
++              auto [n_start, n_end] = T::split_range_n(config_.intermediate_size, ith, nth);
++              ggml_bf16_t* dst_bf16 = down_ba_[expert_idx]->data;
++              for (int j = n_start; j < n_end; j++) {
++                float x = GGML_BF16_TO_FP32(dst_bf16[j]);
++                if (swiglu_limit > 0.0f) {
++                  x = swiglu_limit * std::tanh(x / swiglu_limit);
++                  x = GGML_BF16_TO_FP32(GGML_FP32_TO_BF16(x));
++                }
++                float y = x > 0.0f ? (x * x) : 0.0f;
++                dst_bf16[j] = GGML_FP32_TO_BF16(y);
++              }
++            },
++            nullptr);
++        return true;
++      }
++    }
++    return false;
++  }
++
+   void apply_activation(int activated_expert, int nth, int qlen) {
+     ASSERT_RELEASE(
+         config_.activation_type == MOE_ACTIVATION_SILU ||
+-            config_.activation_type == MOE_ACTIVATION_GELU_TANH,
++            config_.activation_type == MOE_ACTIVATION_GELU_TANH ||
++            config_.activation_type == MOE_ACTIVATION_RELU2,
+         "Unsupported AVX2 MoE activation_type");
+     const bool use_gelu_tanh = config_.activation_type == MOE_ACTIVATION_GELU_TANH;
++    const bool non_gated_relu2 = (!config_.is_gated || config_.activation_type == MOE_ACTIVATION_RELU2);
+     auto pool = config_.pool->get_subpool(tp_part_idx);
+-    auto fn = [this, nth, use_gelu_tanh](int task_id) {
++    auto fn = [this, nth, use_gelu_tanh, non_gated_relu2](int task_id) {
+       int expert_idx = m_expert_id_map_[task_id / nth];
+       int ith = task_id % nth;
+       auto [n_start, n_end] = T::split_range_n(config_.intermediate_size, ith, nth);
+@@ -860,6 +917,18 @@ class AVX2_MOE_BASE {
+       const float swiglu_alpha = config_.swiglu_alpha;
+       for (int i = 0; i < m_local_num_[expert_idx]; i++) {
+         ggml_bf16_t* gate_ptr = &m_local_gate_output_ptr_[expert_idx][i * config_.intermediate_size];
++        if (non_gated_relu2) {
++          for (int j = n_start; j < n_end; j++) {
++            float x = GGML_BF16_TO_FP32(gate_ptr[j]);
++            if (swiglu_limit > 0.0f) {
++              x = swiglu_limit * std::tanh(x / swiglu_limit);
++              x = GGML_BF16_TO_FP32(GGML_FP32_TO_BF16(x));
++            }
++            float y = x > 0.0f ? (x * x) : 0.0f;
++            gate_ptr[j] = GGML_FP32_TO_BF16(y);
++          }
++          continue;
++        }
+         ggml_bf16_t* up_ptr = &m_local_up_output_ptr_[expert_idx][i * config_.intermediate_size];
+         int j = n_start;
+         for (; j + 8 <= n_end; j += 8) {
+diff --git a/kt-kernel/operators/avx2/mxfp4-moe.hpp b/kt-kernel/operators/avx2/mxfp4-moe.hpp
+index 328f4c3..79ef192 100644
+--- a/kt-kernel/operators/avx2/mxfp4-moe.hpp
++++ b/kt-kernel/operators/avx2/mxfp4-moe.hpp
+@@ -2077,6 +2077,7 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+     const float* t = kt_mxc::e8m0_table();
+     for (int e = 0; e < config_.expert_num; e++)
+       for (auto* bb : {gate_bb_[e].get(), up_bb_[e].get(), down_bb_[e].get()}) {
++        if (bb == nullptr) continue;
+         bb->b = nullptr;
+         bb->d = nullptr;
+         bb->code = nullptr;
+@@ -2116,6 +2117,7 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+       uint8_t* p = kt_c_ptrs_[i];
+       typename T::BufferB* bbs[3] = {gate_bb_[e].get(), up_bb_[e].get(), down_bb_[e].get()};
+       for (int t = 0; t < 3; t++) {
++        if (bbs[t] == nullptr) continue;
+         bbs[t]->b = p + C.off[t];
+         bbs[t]->code = p + C.off[3 + t];
+         bbs[t]->d = nullptr;
+@@ -2130,7 +2132,7 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+       const int64_t e = kt_c_eids_[i];
+       float* q = sc.data() + (size_t)i * per;
+       gate_bb_[e]->d = q;
+-      up_bb_[e]->d = q + s13;
++      if (up_bb_[e] != nullptr) up_bb_[e]->d = q + s13;
+       down_bb_[e]->d = q + 2 * s13;
+     }
+     kt_cache_expand(kt_c_pending_ ? 0 : 2);
+@@ -2150,6 +2152,7 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+           const int64_t e = kt_c_eids_[sel[task / 3]];
+           const int t = task % 3;
+           auto* bb = t == 0 ? gate_bb_[e].get() : t == 1 ? up_bb_[e].get() : down_bb_[e].get();
++          if (bb == nullptr) return;
+           const size_t cnt = C.bytes[3 + t];
+           float* d = bb->d;
+           const uint8_t* c = bb->code;
+@@ -2172,6 +2175,7 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+     kt_mxc::Cache::get().release_all();
+     for (int64_t e : kt_c_eids_)
+       for (auto* bb : {gate_bb_[e].get(), up_bb_[e].get(), down_bb_[e].get()}) {
++        if (bb == nullptr) continue;
+         bb->b = nullptr;
+         bb->d = nullptr;
+         bb->code = nullptr;
+@@ -2269,13 +2273,16 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+               throw std::runtime_error("load_weights: lid " + std::to_string(lid) +
+                                        " out of bounds (size=" + std::to_string(config_.gate_projs[0].size()) + ")");
+             }
+-            if (config_.gate_projs[0][lid] == nullptr || config_.up_projs[0][lid] == nullptr ||
++            if (config_.gate_projs[0][lid] == nullptr ||
++                (config_.is_gated && config_.up_projs[0][lid] == nullptr) ||
+                 config_.down_projs[0][lid] == nullptr) {
+               throw std::runtime_error("load_weights: null weight pointer for expert " + std::to_string(lid));
+             }
+             // tp_part_idx == 0 guaranteed here, so offset is 0. Copy full expert weights.
+             gate_bb_[expert_idx]->from_raw_mat((const uint8_t*)config_.gate_projs[0][lid], 0, 1);
+-            up_bb_[expert_idx]->from_raw_mat((const uint8_t*)config_.up_projs[0][lid], 0, 1);
++            if (config_.is_gated) {
++              up_bb_[expert_idx]->from_raw_mat((const uint8_t*)config_.up_projs[0][lid], 0, 1);
++            }
+             down_bb_[expert_idx]->from_raw_mat((const uint8_t*)config_.down_projs[0][lid], 0, 1);
+           },
+           nullptr);
+@@ -2288,7 +2295,8 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+             uint64_t lid = expert_map(physical_to_logical_map, expert_idx);
+             // H2: Bounds check (already validated in weight loading, but be safe)
+             if (lid >= config_.gate_scales[0].size()) return;
+-            if (config_.gate_scales[0][lid] == nullptr || config_.up_scales[0][lid] == nullptr ||
++            if (config_.gate_scales[0][lid] == nullptr ||
++                (config_.is_gated && config_.up_scales[0][lid] == nullptr) ||
+                 config_.down_scales[0][lid] == nullptr)
+               return;
+             size_t scale_elem_count = ((size_t)config_.hidden_size * config_.intermediate_size) / group_size;
+@@ -2297,17 +2305,23 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+               const size_t gu = config_.hidden_size / group_size, dn = config_.intermediate_size / group_size;
+               gate_bb_[expert_idx]->codes_in((const uint8_t*)config_.gate_scales[0][lid], gu, 0,
+                                              (const float*)config_.gate_scale_luts[0][lid]);
+-              up_bb_[expert_idx]->codes_in((const uint8_t*)config_.up_scales[0][lid], gu, 0,
+-                                           (const float*)config_.up_scale_luts[0][lid]);
++              if (config_.is_gated) {
++                up_bb_[expert_idx]->codes_in((const uint8_t*)config_.up_scales[0][lid], gu, 0,
++                                             (const float*)config_.up_scale_luts[0][lid]);
++              }
+               down_bb_[expert_idx]->codes_in((const uint8_t*)config_.down_scales[0][lid], dn, 0,
+                                              (const float*)config_.down_scale_luts[0][lid]);
+             } else if (gate_bb_[expert_idx]->d_u8 != nullptr) {
+               bf16_to_e8m0(gate_bb_[expert_idx]->d_u8, (const ggml_bf16_t*)config_.gate_scales[0][lid], scale_elem_count);
+-              bf16_to_e8m0(up_bb_[expert_idx]->d_u8, (const ggml_bf16_t*)config_.up_scales[0][lid], scale_elem_count);
++              if (config_.is_gated) {
++                bf16_to_e8m0(up_bb_[expert_idx]->d_u8, (const ggml_bf16_t*)config_.up_scales[0][lid], scale_elem_count);
++              }
+               bf16_to_e8m0(down_bb_[expert_idx]->d_u8, (const ggml_bf16_t*)config_.down_scales[0][lid], scale_elem_count);
+             } else {
+               convert_or_copy(gate_bb_[expert_idx]->d, (const ggml_bf16_t*)config_.gate_scales[0][lid], scale_elem_count);
+-              convert_or_copy(up_bb_[expert_idx]->d, (const ggml_bf16_t*)config_.up_scales[0][lid], scale_elem_count);
++              if (config_.is_gated) {
++                convert_or_copy(up_bb_[expert_idx]->d, (const ggml_bf16_t*)config_.up_scales[0][lid], scale_elem_count);
++              }
+               convert_or_copy(down_bb_[expert_idx]->d, (const ggml_bf16_t*)config_.down_scales[0][lid], scale_elem_count);
+             }
+           },
+@@ -2393,7 +2407,7 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+                                const std::vector<uintptr_t>& w2_weight_ptrs,
+                                const std::vector<uintptr_t>& w2_scale_ptrs) const {
+     if (expert_id < 0 || expert_id >= config_.expert_num || gate_bb_[expert_id] == nullptr ||
+-        up_bb_[expert_id] == nullptr || down_bb_[expert_id] == nullptr)
++        (config_.is_gated && up_bb_[expert_id] == nullptr) || down_bb_[expert_id] == nullptr)
+       throw std::runtime_error("MXFP4 AVX2 write_weights_to_buffer: invalid expert");
+ 
+     const int group_size = config_.quant_config.group_size;
+@@ -2408,9 +2422,10 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+     // and scales alike, for consumers that store up first (FlashInfer CUTLASS
+     // MXFP4): one contiguous copy per expert instead of two.
+     static const bool up_first = getenv("KT_WRITE_UP_FIRST") != nullptr && getenv("KT_WRITE_UP_FIRST")[0] == '1';
+-    const size_t gate_w_half = up_first ? gpu_tp_weight_bytes : 0, up_w_half = up_first ? 0 : gpu_tp_weight_bytes;
+-    const size_t gate_s_half = up_first ? gpu_tp_scale_elem_count : 0,
+-                 up_s_half = up_first ? 0 : gpu_tp_scale_elem_count;
++    const bool use_up_first = config_.is_gated && up_first;
++    const size_t gate_w_half = use_up_first ? gpu_tp_weight_bytes : 0, up_w_half = use_up_first ? 0 : gpu_tp_weight_bytes;
++    const size_t gate_s_half = use_up_first ? gpu_tp_scale_elem_count : 0,
++                 up_s_half = use_up_first ? 0 : gpu_tp_scale_elem_count;
+ 
+     if (cpu_tp_count >= gpu_tp_count) {
+       int target_gpu_tp = tp_part_idx / (cpu_tp_count / gpu_tp_count);
+@@ -2432,8 +2447,10 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+               size_t s = (size_t)tid * wchunk, e = std::min(s + wchunk, cpu_tp_weight_bytes);
+               if (s < e) std::memcpy(w13_wdst + w_off + gate_w_half + s, gate_bb_[expert_id]->b + s, e - s);
+             } else if (tid < NWT * 2) {
+-              size_t s = (size_t)(tid - NWT) * wchunk, e = std::min(s + wchunk, cpu_tp_weight_bytes);
+-              if (s < e) std::memcpy(w13_wdst + w_off + up_w_half + s, up_bb_[expert_id]->b + s, e - s);
++              if (config_.is_gated) {
++                size_t s = (size_t)(tid - NWT) * wchunk, e = std::min(s + wchunk, cpu_tp_weight_bytes);
++                if (s < e) std::memcpy(w13_wdst + w_off + up_w_half + s, up_bb_[expert_id]->b + s, e - s);
++              }
+             } else if (tid < NWT * 2 + ndt) {
+               size_t cols_per = (config_.hidden_size + ndt - 1) / ndt;
+               size_t cs = (size_t)(tid - NWT * 2) * cols_per;
+@@ -2449,7 +2466,7 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+               }
+             } else if (tid == NWT * 2 + ndt) {
+               export_scales_bf16(w13_sdst + s_off + gate_s_half, gate_bb_[expert_id].get(), 0, cpu_tp_scale_elem_count);
+-            } else {
++            } else if (config_.is_gated) {
+               export_scales_bf16(w13_sdst + s_off + up_s_half, up_bb_[expert_id].get(), 0, cpu_tp_scale_elem_count);
+             }
+           },
+@@ -2479,8 +2496,10 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+               size_t s = (size_t)tt * wchunk, e = std::min(s + wchunk, dw);
+               if (s < e) std::memcpy(w13_wdst + gate_w_half + s, gate_bb_[expert_id]->b + cow + s, e - s);
+             } else if (tt < NWT * 2) {
+-              size_t s = (size_t)(tt - NWT) * wchunk, e = std::min(s + wchunk, dw);
+-              if (s < e) std::memcpy(w13_wdst + up_w_half + s, up_bb_[expert_id]->b + cow + s, e - s);
++              if (config_.is_gated) {
++                size_t s = (size_t)(tt - NWT) * wchunk, e = std::min(s + wchunk, dw);
++                if (s < e) std::memcpy(w13_wdst + up_w_half + s, up_bb_[expert_id]->b + cow + s, e - s);
++              }
+             } else if (tt < NWT * 2 + ndt) {
+               size_t cols_per = (config_.hidden_size + ndt - 1) / ndt;
+               size_t cs = (size_t)(tt - NWT * 2) * cols_per;
+@@ -2495,7 +2514,7 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
+               }
+             } else if (tt == NWT * 2 + ndt) {
+               export_scales_bf16(w13_sdst + gate_s_half, gate_bb_[expert_id].get(), cos, ds);
+-            } else {
++            } else if (config_.is_gated) {
+               export_scales_bf16(w13_sdst + up_s_half, up_bb_[expert_id].get(), cos, ds);
+             }
+           },
+@@ -2598,13 +2617,15 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
+           std::vector<ExpertArena> arenas;
+           arenas.push_back(AVX2_MOE_BASE<K, AVX2_MXFP4_MOE_TP<K>>::make_expert_arena(
+               gate_up_wt_per_expert, tpc.expert_num, "kt_gate_w"));
+-          arenas.push_back(AVX2_MOE_BASE<K, AVX2_MXFP4_MOE_TP<K>>::make_expert_arena(
+-              gate_up_wt_per_expert, tpc.expert_num, "kt_up_w"));
++          if (config.is_gated) {
++            arenas.push_back(AVX2_MOE_BASE<K, AVX2_MXFP4_MOE_TP<K>>::make_expert_arena(
++                gate_up_wt_per_expert, tpc.expert_num, "kt_up_w"));
++          }
+           arenas.push_back(AVX2_MOE_BASE<K, AVX2_MXFP4_MOE_TP<K>>::make_expert_arena(
+               down_wt_per_expert, tpc.expert_num, "kt_down_w"));
+           gate_buf = arenas[0].base;
+-          up_buf = arenas[1].base;
+-          down_buf = arenas[2].base;
++          up_buf = config.is_gated ? arenas[1].base : nullptr;
++          down_buf = arenas[config.is_gated ? 2 : 1].base;
+           {
+             static std::mutex m;
+             std::lock_guard<std::mutex> g(m);
+@@ -2613,8 +2634,9 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
+           }
+         } else {
+           gate_buf = (uint8_t*)std::aligned_alloc(64, gate_up_alloc);
+-          up_buf = (uint8_t*)std::aligned_alloc(64, gate_up_alloc);
+-          if (!gate_buf || !up_buf) throw std::runtime_error("aligned_alloc failed for MXFP4 gate/up_buf");
++          up_buf = config.is_gated ? (uint8_t*)std::aligned_alloc(64, gate_up_alloc) : nullptr;
++          if (!gate_buf || (config.is_gated && !up_buf))
++            throw std::runtime_error("aligned_alloc failed for MXFP4 gate/up_buf");
+           // down: [hidden × intermediate], TP slices along K → non-contiguous
+           down_buf = (uint8_t*)std::aligned_alloc(64, alloc_size);
+           if (!down_buf) throw std::runtime_error("aligned_alloc failed for MXFP4 down_buf");
+@@ -2636,7 +2658,8 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
+                 throw std::runtime_error("TP_MOE load_weights: lid " + std::to_string(lid) +
+                                          " out of bounds (size=" + std::to_string(config.gate_projs[0].size()) + ")");
+               }
+-              if (config.gate_projs[0][lid] == nullptr || config.up_projs[0][lid] == nullptr ||
++              if (config.gate_projs[0][lid] == nullptr ||
++                  (config.is_gated && config.up_projs[0][lid] == nullptr) ||
+                   config.down_projs[0][lid] == nullptr) {
+                 throw std::runtime_error("TP_MOE load_weights: null weight pointer for expert " + std::to_string(lid));
+               }
+@@ -2645,34 +2668,43 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
+               // Each TP partition handles per_tp_interm rows starting at row i*per_tp_interm
+               size_t n_byte_off = (size_t)i * per_tp_interm * tpc.hidden_size / 2;
+               uint8_t* dst_gate = gate_buf + (size_t)eid * gate_up_wt_per_expert;
+-              uint8_t* dst_up = up_buf + (size_t)eid * gate_up_wt_per_expert;
+               std::memcpy(dst_gate, (const uint8_t*)config.gate_projs[0][lid] + n_byte_off, gate_up_wt_per_expert);
+-              std::memcpy(dst_up, (const uint8_t*)config.up_projs[0][lid] + n_byte_off, gate_up_wt_per_expert);
+               tp->gate_bb_[eid]->b = dst_gate;
+-              tp->up_bb_[eid]->b = dst_up;
++              if (config.is_gated) {
++                uint8_t* dst_up = up_buf + (size_t)eid * gate_up_wt_per_expert;
++                std::memcpy(dst_up, (const uint8_t*)config.up_projs[0][lid] + n_byte_off, gate_up_wt_per_expert);
++                tp->up_bb_[eid]->b = dst_up;
++              }
+ 
+               // gate/up scales: contiguous → convert BF16→FP32
+               size_t scale_count = (size_t)(tpc.hidden_size / group_size) * per_tp_interm;
+               size_t scale_off = (size_t)i * per_tp_interm * (tpc.hidden_size / group_size);
+-              if (config.gate_scales[0][lid] == nullptr || config.up_scales[0][lid] == nullptr) {
++              if (config.gate_scales[0][lid] == nullptr ||
++                  (config.is_gated && config.up_scales[0][lid] == nullptr)) {
+                 throw std::runtime_error("TP_MOE load_weights: null scale pointer for expert " + std::to_string(lid));
+               }
+               if (config.scale_codes) {  // kt-nvfp4-scale-codes.py
+                 const size_t gu = tpc.hidden_size / group_size;
+                 tp->gate_bb_[eid]->codes_in((const uint8_t*)config.gate_scales[0][lid] + scale_off, gu, 0,
+                                             (const float*)config.gate_scale_luts[0][lid]);
+-                tp->up_bb_[eid]->codes_in((const uint8_t*)config.up_scales[0][lid] + scale_off, gu, 0,
+-                                          (const float*)config.up_scale_luts[0][lid]);
++                if (config.is_gated) {
++                  tp->up_bb_[eid]->codes_in((const uint8_t*)config.up_scales[0][lid] + scale_off, gu, 0,
++                                            (const float*)config.up_scale_luts[0][lid]);
++                }
+               } else if (tp->gate_bb_[eid]->d_u8 != nullptr) {
+                 bf16_to_e8m0(tp->gate_bb_[eid]->d_u8, (const ggml_bf16_t*)config.gate_scales[0][lid] + scale_off,
+                              scale_count);
+-                bf16_to_e8m0(tp->up_bb_[eid]->d_u8, (const ggml_bf16_t*)config.up_scales[0][lid] + scale_off,
+-                             scale_count);
++                if (config.is_gated) {
++                  bf16_to_e8m0(tp->up_bb_[eid]->d_u8, (const ggml_bf16_t*)config.up_scales[0][lid] + scale_off,
++                               scale_count);
++                }
+               } else {
+                 convert_or_copy(tp->gate_bb_[eid]->d, (const ggml_bf16_t*)config.gate_scales[0][lid] + scale_off,
+                                 scale_count);
+-                convert_or_copy(tp->up_bb_[eid]->d, (const ggml_bf16_t*)config.up_scales[0][lid] + scale_off,
+-                                scale_count);
++                if (config.is_gated) {
++                  convert_or_copy(tp->up_bb_[eid]->d, (const ggml_bf16_t*)config.up_scales[0][lid] + scale_off,
++                                  scale_count);
++                }
+               }
+ 
+               // down weights: K-split, non-contiguous → per-row memcpy into repack buf
+diff --git a/kt-kernel/operators/common.hpp b/kt-kernel/operators/common.hpp
+index 2ca349a..3623f99 100644
+--- a/kt-kernel/operators/common.hpp
++++ b/kt-kernel/operators/common.hpp
+@@ -233,6 +233,7 @@ struct QuantConfig {
+ enum MOEActivationType : int {
+   MOE_ACTIVATION_SILU = 0,
+   MOE_ACTIVATION_GELU_TANH = 1,
++  MOE_ACTIVATION_RELU2 = 2,
+ };
+ 
+ struct GeneralMOEConfig {
+@@ -348,6 +349,11 @@ struct GeneralMOEConfig {
+   // gelu_pytorch_tanh(gate) * up.
+   int activation_type = MOE_ACTIVATION_SILU;
+ 
++  // Non-gated MoE support (e.g. Mistral Large 5 / NemoChonk clamped squared-ReLU).
++  // When is_gated == false, only the single up projection (stored in gate_proj / gate_bb_)
++  // and down_proj are allocated and executed; up_proj / up_bb_ are skipped.
++  bool is_gated = true;
++
+   GeneralMOEConfig() {}
+ 
+   GeneralMOEConfig(int expert_num, int routed_expert_num, int hidden_size, int intermediate_size)
+diff --git a/kt-kernel/python/experts.py b/kt-kernel/python/experts.py
+index 28547ef..72c342c 100644
+--- a/kt-kernel/python/experts.py
++++ b/kt-kernel/python/experts.py
+@@ -162,6 +162,7 @@ class KTMoEWrapper:
+         # MiniMax M3 swigluoai sigmoid alpha. 0.0 = standard silu (default).
+         # Non-zero triggers gate * sigmoid(gate * alpha) * (up + 1) in act_fn.
+         swiglu_alpha: float = 0.0,
++        is_gated: bool = True,
+         # Gemma 4 BF16 uses gelu_pytorch_tanh(gate) * up. Existing callers
+         # retain the historical SiLU default.
+         activation: str = "silu",
+@@ -237,6 +238,7 @@ class KTMoEWrapper:
+                 numa_nodes=numa_nodes,
+                 swiglu_limit=swiglu_limit,
+                 swiglu_alpha=swiglu_alpha,
++                is_gated=is_gated,
+                 activation=activation,
+             )
+         else:  # mode == "sft"
+@@ -344,6 +346,7 @@ def _create_inference_wrapper(
+     numa_nodes: Optional[List[int]] = None,
+     swiglu_limit: float = 0.0,
+     swiglu_alpha: float = 0.0,
++    is_gated: bool = True,
+     activation: str = "silu",
+ ) -> BaseMoEWrapper:
+     """
+@@ -380,16 +383,21 @@ def _create_inference_wrapper(
+         raise NotImplementedError(f"Unsupported inference method: {method}")
+ 
+     activation = activation.strip().lower()
+-    supported_activations = {"silu", "gelu_pytorch_tanh"}
++    supported_activations = {"silu", "gelu_pytorch_tanh", "relu2"}
+     if activation not in supported_activations:
+         raise ValueError(
+             f"Unsupported activation={activation!r}; supported: {sorted(supported_activations)}"
+         )
+-    if activation != "silu" and method != "BF16":
++    if activation == "gelu_pytorch_tanh" and method != "BF16":
+         raise ValueError(
+             f"activation={activation!r} is currently supported only with method='BF16', "
+             f"got method={method!r}."
+         )
++    if (activation == "relu2" or not is_gated) and method != "MXFP4":
++        raise ValueError(
++            f"non-gated / activation={activation!r} is currently supported only with method='MXFP4', "
++            f"got method={method!r}."
++        )
+ 
+     # Create and return backend instance.
+     # `swiglu_limit != 0` is validated for block-FP8, MXFP4, MXFP8 and LLAMAFILE.
+@@ -405,6 +413,9 @@ def _create_inference_wrapper(
+     if method in ("FP8", "MXFP4", "MXFP8", "LLAMAFILE"):
+         extra_kwargs["swiglu_limit"] = swiglu_limit
+         extra_kwargs["swiglu_alpha"] = swiglu_alpha
++        if method == "MXFP4":
++            extra_kwargs["is_gated"] = is_gated
++            extra_kwargs["activation"] = activation
+     elif method == "BF16":
+         extra_kwargs["activation"] = activation
+     elif swiglu_limit != 0.0:
+diff --git a/kt-kernel/python/utils/amx.py b/kt-kernel/python/utils/amx.py
+index 3572648..5c90752 100644
+--- a/kt-kernel/python/utils/amx.py
++++ b/kt-kernel/python/utils/amx.py
+@@ -763,17 +763,24 @@ class NativeMoEWrapper(BaseMoEWrapper):
+         numa_nodes: Optional[List[int]] = None,
+         swiglu_limit: float = 0.0,
+         swiglu_alpha: float = 0.0,
++        is_gated: bool = True,
+         activation: str = "silu",
+     ):
+         self._swiglu_alpha = float(swiglu_alpha)
++        self.is_gated = bool(is_gated)
+         activation = activation.strip().lower()
+-        if activation not in ("silu", "gelu_pytorch_tanh"):
++        if activation not in ("silu", "gelu_pytorch_tanh", "relu2"):
+             raise ValueError(f"Unsupported NativeMoEWrapper activation={activation!r}")
+-        if activation != "silu" and method != "BF16":
++        if activation == "gelu_pytorch_tanh" and method != "BF16":
+             raise ValueError(
+                 f"activation={activation!r} is only supported by the BF16 native backend, "
+                 f"got method={method!r}."
+             )
++        if (activation == "relu2" or not self.is_gated) and method != "MXFP4":
++            raise ValueError(
++                f"non-gated / relu2 activation is only supported by the MXFP4 native backend, "
++                f"got method={method!r}."
++            )
+         self._activation = activation
+         # Defence in depth: reject swiglu_limit on methods whose native MoE
+         # activation contract has not been validated.  The block-FP8 backend
+@@ -1052,17 +1059,17 @@ class NativeMoEWrapper(BaseMoEWrapper):
+         # Build pointer lists: [numa_id][expert_id] -> pointer
+         # Since RAWINT4/FP8/BF16 has no numa sharding, numa dimension is 1
+         gate_ptrs = [[t.data_ptr() for t in self.gate_weights]]
+-        up_ptrs = [[t.data_ptr() for t in self.up_weights]]
++        up_ptrs = [[t.data_ptr() for t in self.up_weights]] if self.is_gated else [[]]
+         down_ptrs = [[t.data_ptr() for t in self.down_weights]]
+ 
+         # BF16 has no scales, pass empty lists (will use 0/nullptr for consistency)
+         if self.method == "BF16":
+             gate_scale_ptrs = [[0 for _ in self.gate_weights]]
+-            up_scale_ptrs = [[0 for _ in self.up_weights]]
++            up_scale_ptrs = [[0 for _ in self.up_weights]] if self.is_gated else [[]]
+             down_scale_ptrs = [[0 for _ in self.down_weights]]
+         else:
+             gate_scale_ptrs = [[t.data_ptr() for t in self.gate_scales]]
+-            up_scale_ptrs = [[t.data_ptr() for t in self.up_scales]]
++            up_scale_ptrs = [[t.data_ptr() for t in self.up_scales]] if self.is_gated else [[]]
+             down_scale_ptrs = [[t.data_ptr() for t in self.down_scales]]
+         t3 = time.time()
+ 
+@@ -1094,9 +1101,13 @@ class NativeMoEWrapper(BaseMoEWrapper):
+                 f"only valid for FP8/MXFP4/MXFP8."
+             )
+         moe_config.swiglu_limit = self.swiglu_limit
+-        moe_config.activation_type = (
+-            1 if self._activation == "gelu_pytorch_tanh" else 0
+-        )
++        moe_config.is_gated = self.is_gated
++        if not self.is_gated or self._activation == "relu2":
++            moe_config.activation_type = 2
++        elif self._activation == "gelu_pytorch_tanh":
++            moe_config.activation_type = 1
++        else:
++            moe_config.activation_type = 0
+ 
+         # Use gate_projs instead of gate_proj for per-expert pointers
+         moe_config.gate_projs = gate_ptrs
+@@ -1143,7 +1154,7 @@ class NativeMoEWrapper(BaseMoEWrapper):
+             moe_config.quant_config.bits = 4
+             moe_config.quant_config.group_size = group_size
+             moe_config.quant_config.zero_point = False
+-            backend_cls = _select_mxfp4_backend()
++            backend_cls = AVX2MXFP4_MOE if (not self.is_gated and _HAS_AVX2_MXFP4_SUPPORT) else _select_mxfp4_backend()
+             if backend_cls is None:
+                 raise RuntimeError(
+                     "No MXFP4 backend available after runtime selection. "
+diff --git a/kt-kernel/python/utils/loader.py b/kt-kernel/python/utils/loader.py
+index 694103d..53eabc7 100644
+--- a/kt-kernel/python/utils/loader.py
++++ b/kt-kernel/python/utils/loader.py
+@@ -1313,10 +1313,53 @@ class MXFP4SafeTensorLoader(SafeTensorLoader):
+     EXPERTS_PATH_TPL = "{base}.ffn.experts"
+     PROJ_NAMES = ("w1", "w3", "w2")  # (gate, up, down)
+ 
++    def __init__(self, file_path: str):
++        super().__init__(file_path)
++        abs_path = os.path.abspath(file_path)
++        self._folder_path = os.path.dirname(abs_path) if os.path.isfile(abs_path) else abs_path
++        self._mistral_ns_to_moe_sublayer = self._load_mistral_shortcut_map()
++
++    def _load_mistral_shortcut_map(self) -> dict[int, int]:
++        """Parse Mistral Large 5 / NemoChonk params.json hybrid_layer_pattern
++        into shortcut layer_idx -> Megatron MoE sublayer_idx."""
++        import json
++
++        params_path = os.path.join(self._folder_path, "params.json")
++        if not os.path.isfile(params_path):
++            return {}
++        try:
++            with open(params_path, "r", encoding="utf-8") as f:
++                params = json.load(f)
++        except Exception:
++            return {}
++        pattern = params.get("hybrid_layer_pattern")
++        if not isinstance(pattern, str) or not pattern:
++            return {}
++        mapping: dict[int, int] = {}
++        ns_idx = 0
++        sub_i = 0
++        n = len(pattern)
++        while sub_i < n:
++            ch = pattern[sub_i]
++            nxt = pattern[sub_i + 1] if sub_i + 1 < n else None
++            if ch in ("M", "*") and nxt == "E":
++                mapping[ns_idx] = sub_i
++                sub_i += 2
++            else:
++                sub_i += 1
++            ns_idx += 1
++        return mapping
++
+     def _experts_prefix_candidates(self, base_key: str) -> list[str]:
+         candidates = [self.EXPERTS_PATH_TPL.format(base=base_key)]
+         if base_key.startswith("model."):
+             candidates.append(self.EXPERTS_PATH_TPL.format(base=base_key[len("model.") :]))
++        if self._mistral_ns_to_moe_sublayer:
++            parts = base_key.rsplit(".", 1)
++            if len(parts) == 2 and parts[1].isdigit():
++                sub_idx = self._mistral_ns_to_moe_sublayer.get(int(parts[1]))
++                if sub_idx is not None:
++                    candidates.append(f"layers.{sub_idx}.experts")
+         return list(dict.fromkeys(candidates))
+ 
+     @staticmethod
+@@ -1363,32 +1406,48 @@ class MXFP4SafeTensorLoader(SafeTensorLoader):
+             raise ValueError(f"No MXFP4 experts found under any of: {self._experts_prefix_candidates(base_key)}")
+ 
+         gate_weights = [None] * expert_count
+-        up_weights = [None] * expert_count
++        is_gated = self.has_tensor(f"{prefix}.0.{up_name}.weight")
++        scale_suffix = (
++            "weight_scale"
++            if self.has_tensor(f"{prefix}.0.{gate_name}.weight_scale")
++            else "scale"
++        )
++        up_weights = [None] * expert_count if is_gated else []
+         down_weights = [None] * expert_count
+         gate_scales = [None] * expert_count
+-        up_scales = [None] * expert_count
++        up_scales = [None] * expert_count if is_gated else []
+         down_scales = [None] * expert_count
+ 
+-        for exp_id in range(expert_count):
+-            for proj, dst in (
+-                (gate_name, gate_weights),
+-                (up_name, up_weights),
+-                (down_name, down_weights),
+-            ):
++        weight_projs = (
++            ((gate_name, gate_weights), (up_name, up_weights), (down_name, down_weights))
++            if is_gated
++            else ((gate_name, gate_weights), (down_name, down_weights))
++        )
++        scale_projs = (
++            ((gate_name, gate_scales), (up_name, up_scales), (down_name, down_scales))
++            if is_gated
++            else ((gate_name, gate_scales), (down_name, down_scales))
++        )
++
++        from concurrent.futures import ThreadPoolExecutor
++
++        def _load_one(exp_id: int):
++            for proj, dst in weight_projs:
+                 w = self.load_tensor(f"{prefix}.{exp_id}.{proj}.weight", device).contiguous()
+                 if w.dtype != torch.uint8:
+                     w = w.view(torch.uint8)
+                 dst[exp_id] = w
++            for proj, dst in scale_projs:
++                sc = self.load_tensor(f"{prefix}.{exp_id}.{proj}.{scale_suffix}", device)
++                dst[exp_id] = self._ue8m0_to_bf16(sc, reject_non_finite=reject_non_finite_scales)
+ 
+-            for proj, dst in (
+-                (gate_name, gate_scales),
+-                (up_name, up_scales),
+-                (down_name, down_scales),
+-            ):
+-                s = self.load_tensor(f"{prefix}.{exp_id}.{proj}.scale", device)
+-                dst[exp_id] = self._ue8m0_to_bf16(s, reject_non_finite=reject_non_finite_scales)
++        with ThreadPoolExecutor(max_workers=16) as ex:
++            list(ex.map(_load_one, range(expert_count)))
+ 
+-        print(f"[MXFP4SafeTensorLoader] Loaded {expert_count} experts from {prefix}")
++        print(
++            f"[MXFP4SafeTensorLoader] Loaded {expert_count} "
++            f"{'gated' if is_gated else 'non-gated'} experts from {prefix}"
++        )
+         return {
+             "gate": gate_weights,
+             "up": up_weights,

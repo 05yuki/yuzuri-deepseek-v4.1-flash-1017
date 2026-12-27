@@ -1,6 +1,8 @@
+diff --git a/kt-kernel/operators/llamafile/moe.hpp b/kt-kernel/operators/llamafile/moe.hpp
+index 17b5bad..d1137ad 100644
 --- a/kt-kernel/operators/llamafile/moe.hpp
 +++ b/kt-kernel/operators/llamafile/moe.hpp
-@@ -797,6 +797,11 @@
+@@ -968,6 +968,11 @@ class LLAMA_MOE_TP {
      // IQ4_LUT3S/3X/2S at load (kt-kernel-iq4lut.py); the pools are sized for that type
      kernel_gate_type_ = repack_target((ggml_type)config.gate_type);
      kernel_up_type_ = repack_target((ggml_type)config.up_type);
@@ -12,7 +14,7 @@
      // KT_GGUF_ZEROCOPY=1: no arenas yet; load_weights points at the file mapping where the layouts agree
      if (!zerocopy_requested()) alloc_arenas();
    }
-@@ -811,6 +816,11 @@
+@@ -982,6 +987,11 @@ class LLAMA_MOE_TP {
    }
    ggml_type kernel_gate_type_ = GGML_TYPE_COUNT;
    ggml_type kernel_up_type_ = GGML_TYPE_COUNT;
@@ -24,7 +26,7 @@
  
    static bool zerocopy_requested() {
      static const bool on = getenv("KT_GGUF_ZEROCOPY") != nullptr && getenv("KT_GGUF_ZEROCOPY")[0] == '1';
-@@ -824,23 +834,30 @@
+@@ -995,23 +1005,30 @@ class LLAMA_MOE_TP {
    size_t kt_bytes(int type, size_t rows, size_t cols) const {
      return rows * cols * ggml_type_size((ggml_type)type) / ggml_blck_size((ggml_type)type);
    }
@@ -60,7 +62,7 @@
    int kt_type(int t) const { return t == 0 ? config_.gate_type : t == 1 ? config_.up_type : config_.down_type; }
    size_t kt_cols(int t) const { return t == 2 ? config_.intermediate_size : config_.hidden_size; }
    // rows [r0, ...) of tensor t (0 gate, 1 up, 2 down) of expert e
-@@ -1028,10 +1045,15 @@
+@@ -1223,10 +1240,15 @@ class LLAMA_MOE_TP {
    }
    void alloc_arenas() {
      auto size = 1ll * config_.expert_num * config_.intermediate_size * config_.hidden_size;
@@ -80,7 +82,7 @@
    }
  
    static uint8_t* alloc_weights(size_t bytes) {
-@@ -1096,6 +1118,7 @@
+@@ -1291,6 +1313,7 @@ class LLAMA_MOE_TP {
        bool identity = true;
        for (int i = 0; p2l && i < config.expert_num; ++i) identity = identity && p2l[i] == (uint64_t)i;
        if (complete_intermediate_size == config.intermediate_size && offset == 0 && identity &&
@@ -88,7 +90,7 @@
            kernel_gate_type_ == (ggml_type)config.gate_type && kernel_up_type_ == (ggml_type)config.up_type) {
          // the arena layout is the file's: [expert][row][row bytes] for gate / up, [expert][hidden][row bytes]
          // for down; compute from the mapping (the GGUF loader keeps it open)
-@@ -1116,13 +1139,17 @@
+@@ -1311,13 +1334,17 @@ class LLAMA_MOE_TP {
        alloc_arenas();
      }
      const int64_t gu_elems = (int64_t)config.intermediate_size * config.hidden_size;
@@ -109,7 +111,7 @@
      auto pool = config_.pool->get_subpool(tp_part_idx);
      pool->do_work_stealing_job(config.expert_num, nullptr, [&](int i) {
        const uint64_t lid = p2l ? p2l[i] : (uint64_t)i;
-@@ -1138,20 +1165,33 @@
+@@ -1333,20 +1360,33 @@ class LLAMA_MOE_TP {
        uint8_t* down_proj = (uint8_t*)config.down_proj + lid * down_expert_bytes +
                             offset * ggml_type_size((ggml_type)config.down_type) /
                                 ggml_blck_size((ggml_type)config.down_type);

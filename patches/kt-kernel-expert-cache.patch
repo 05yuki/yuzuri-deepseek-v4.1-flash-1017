@@ -1,8 +1,8 @@
 diff --git a/kt-kernel/ext_bindings.cpp b/kt-kernel/ext_bindings.cpp
-index 20a42e6..ecd32de 100644
+index 9137ba9..557c55e 100644
 --- a/kt-kernel/ext_bindings.cpp
 +++ b/kt-kernel/ext_bindings.cpp
-@@ -510,6 +510,17 @@ void bind_moe_module(py::module_& moe_module, const char* name) {
+@@ -602,6 +602,17 @@ void bind_moe_module(py::module_& moe_module, const char* name) {
      moe_cls.def("expert_arena_infos", &MoeClass::expert_arena_infos);
    }
  
@@ -872,10 +872,10 @@ index 41283dd..14b8b0b 100644
  
  #endif  // CPUINFER_OPERATOR_AVX2_MXFP4_MOE_H
 diff --git a/kt-kernel/python/utils/amx.py b/kt-kernel/python/utils/amx.py
-index 5c32cc6..ed99f05 100644
+index e81daca..0c65e08 100644
 --- a/kt-kernel/python/utils/amx.py
 +++ b/kt-kernel/python/utils/amx.py
-@@ -793,6 +793,9 @@ class NativeMoEWrapper(BaseMoEWrapper):
+@@ -905,6 +905,9 @@ class NativeMoEWrapper(BaseMoEWrapper):
      def load_weights(self, physical_to_logical_map_cpu: torch.Tensor):
          import time
  
@@ -885,7 +885,7 @@ index 5c32cc6..ed99f05 100644
          loader = self.loader
          if loader is None:
              loader = NativeMoEWrapper._create_loader(self.method, self.weight_path)
-@@ -1108,6 +1111,96 @@ class NativeMoEWrapper(BaseMoEWrapper):
+@@ -1249,6 +1252,96 @@ class NativeMoEWrapper(BaseMoEWrapper):
              f"total: {(t6-t0)*1000:.1f}ms"
          )
  

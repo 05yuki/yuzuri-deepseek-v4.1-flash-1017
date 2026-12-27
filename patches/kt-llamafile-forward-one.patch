@@ -1,11 +1,14 @@
+diff --git a/kt-kernel/operators/llamafile/moe.hpp b/kt-kernel/operators/llamafile/moe.hpp
+index d1137ad..61590b0 100644
 --- a/kt-kernel/operators/llamafile/moe.hpp
 +++ b/kt-kernel/operators/llamafile/moe.hpp
-@@ -1337,82 +1337,100 @@
-     }
-     kt_hits_first(m_expert_id_map_.data(), activated_expert);
+@@ -1678,82 +1678,89 @@ class LLAMA_MOE_TP {
+ #endif
+     kt_hits_first(m_expert_id_map_.data(), activated_expert, act_weights);
  
 -    int nth = config_.intermediate_size / config_.m_block;
      const uint64_t ph1 = phase_.on ? phase_now() : 0;
+-    const auto kt_t_gu = std::chrono::steady_clock::now();
 +    if (activated_expert == 0) {
 +      memset(output, 0, (size_t)config_.hidden_size * sizeof(float));
 +      if (phase_.on) {
@@ -14,15 +17,6 @@
 +      }
 +      return;
 +    }
-+
-+    const ggml_type dn_vdt = kt_effective_vec_dot_type((ggml_type)config_.down_type);
-+    const int dn_blck = (int)ggml_blck_size(dn_vdt);
-+    const size_t dn_tsize = ggml_type_size(dn_vdt);
-+    // Keep gu_block = config_.m_block (32) for smooth 30-thread load balance on gate/up;
-+    // dn_block = 64 cuts down projection by ~20 us/layer while keeping 80 tasks across 30 threads.
-+    const int gu_block = config_.m_block;
-+    int nth = config_.intermediate_size / gu_block;
-     const auto kt_t_gu = std::chrono::steady_clock::now();
  
 -    // Only process activated (CPU) experts; skip GPU experts entirely to keep buffers aligned.
 -    if (activated_expert > 0) {
@@ -36,7 +30,15 @@
 -            }
 -            int ith = task_id % nth;
 -            kt_cache_wait(expert_id);
--
++    const ggml_type dn_vdt = kt_effective_vec_dot_type((ggml_type)config_.down_type);
++    const int dn_blck = (int)ggml_blck_size(dn_vdt);
++    const size_t dn_tsize = ggml_type_size(dn_vdt);
++    // Keep gu_block = config_.m_block (32) for smooth 30-thread load balance on gate/up;
++    // dn_block = 64 cuts down projection by ~20 us/layer while keeping 80 tasks across 30 threads.
++    const int gu_block = config_.m_block;
++    int nth = config_.intermediate_size / gu_block;
++    const auto kt_t_gu = std::chrono::steady_clock::now();
+ 
 -            void* gate_proj_ptr = kt_rows(expert_id, 0, (size_t)ith * config_.m_block);
 +    pool->do_work_stealing_job(
 +        nth * activated_expert, nullptr,
@@ -127,17 +129,6 @@
  #endif
      if (kt_pt) kt_pt2 = std::chrono::high_resolution_clock::now();
  
-+    // Precompute routing weights for activated_expert once outside inner loop
-+    float act_weights[32];
-+    for (int ei = 0; ei < activated_expert; ++ei) {
-+      float ew = 0.0f;
-+      int64_t eid = m_expert_id_map_[ei];
-+      for (int j = 0; j < k; ++j) {
-+        if (expert_ids[j] == eid) { ew = weights[j]; break; }
-+      }
-+      act_weights[ei] = ew;
-+    }
-+
      const uint64_t ph2 = phase_.on ? phase_now() : 0;
 -    nth = config_.hidden_size / config_.m_block;
 +    const int dn_block = (config_.hidden_size % 64 == 0) ? 64 : config_.m_block;
@@ -151,7 +142,7 @@
              output[i] = 0;
            }
            for (int expert_idx = 0; expert_idx < activated_expert; expert_idx++) {
-@@ -1420,21 +1438,11 @@
+@@ -1761,15 +1768,11 @@ class LLAMA_MOE_TP {
              if (expert_id == -1) {
                continue;
              }
@@ -161,19 +152,12 @@
 -            float* down_output_ptr = s_down_output_[expert_idx] + ith * config_.m_block;
 -            kt_mm(expert_id, 2, config_.m_block, 1, down_proj_ptr, s_down_input_[expert_idx], down_output_ptr, config_.m_block);
 -
--            float expert_weight = 0.0f;
--            for (int j = 0; j < k; j++) {
--              if (expert_ids[j] == expert_id) {
--                expert_weight = weights[j];
--                break;
--              }
--            }
--
--            for (int i = ith * config_.m_block; i < (ith + 1) * config_.m_block; i++) {
 +            void* down_proj_ptr = kt_rows(expert_id, 2, (size_t)ith * dn_block);
 +            float* down_output_ptr = s_down_output_[expert_idx] + ith * dn_block;
 +            kt_mm(expert_id, 2, dn_block, 1, down_proj_ptr, s_down_input_[expert_idx], down_output_ptr, dn_block);
-+            const float expert_weight = act_weights[expert_idx];
+             const float expert_weight = act_weights[expert_idx];
+-
+-            for (int i = ith * config_.m_block; i < (ith + 1) * config_.m_block; i++) {
 +            for (int i = ith * dn_block; i < (ith + 1) * dn_block; i++) {
                output[i] += s_down_output_[expert_idx][i] * expert_weight;
              }

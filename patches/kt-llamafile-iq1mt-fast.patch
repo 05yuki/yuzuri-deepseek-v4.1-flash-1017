@@ -1,6 +1,8 @@
+diff --git a/kt-kernel/operators/llamafile/kt_iq1mt.hpp b/kt-kernel/operators/llamafile/kt_iq1mt.hpp
+index 16693cc..dff89fe 100644
 --- a/kt-kernel/operators/llamafile/kt_iq1mt.hpp
 +++ b/kt-kernel/operators/llamafile/kt_iq1mt.hpp
-@@ -641,11 +641,79 @@
+@@ -641,12 +641,80 @@ inline void gemm_pass(int m, int nb, const uint8_t* A, size_t a_row, const uint8
      }
  }
  

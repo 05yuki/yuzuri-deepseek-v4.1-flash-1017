@@ -1,6 +1,8 @@
+diff --git a/kt-kernel/operators/avx2/mxfp4-moe.hpp b/kt-kernel/operators/avx2/mxfp4-moe.hpp
+index a82d653..fc373e9 100644
 --- a/kt-kernel/operators/avx2/mxfp4-moe.hpp
 +++ b/kt-kernel/operators/avx2/mxfp4-moe.hpp
-@@ -38,6 +38,21 @@
+@@ -38,6 +38,21 @@ static inline bool kt_mxfp4_scale_codes() {
    const char* e = std::getenv("KT_MXFP4_SCALE_CODES");
    return e && e[0] == '1';
  }
@@ -22,7 +24,7 @@
  static inline bool kt_scale_codes_verify() {
    static const bool v = [] { const char* e = std::getenv("KT_MXFP4_SCALE_CODES_VERIFY"); return e && e[0] == '1'; }();
    return v;
-@@ -438,8 +453,9 @@
+@@ -438,8 +453,9 @@ struct GemmKernelAVX2MXFP4 {
    };
  
    struct BufferB {
@@ -34,7 +36,7 @@
      int n = 0, k = 0, k_group_size = 0, k_group_count = 0;
  
      BufferB() = default;
-@@ -459,14 +475,21 @@
+@@ -459,14 +475,21 @@ struct GemmKernelAVX2MXFP4 {
        if (k_group_size <= 0 || k % k_group_size != 0 || k % 8 != 0)
          throw std::runtime_error("MXFP4 AVX2 requires k % group_size == 0 and k % 8 == 0");
        k_group_count = k / k_group_size;
@@ -58,7 +60,7 @@
      }
  
      // One-byte scale codes (KT_MXFP4_SCALE_CODES). lut holds this matrix's
-@@ -479,10 +502,12 @@
+@@ -479,10 +502,12 @@ struct GemmKernelAVX2MXFP4 {
      std::unique_ptr<uint8_t[]> code2_store;
      uint8_t* code2 = nullptr;
      size_t code2_row = 0;
@@ -71,7 +73,7 @@
        int z = 0;
        if (!code_checked.compare_exchange_strong(z, 1)) return;
        const size_t cnt = (size_t)n * k_group_count;
-@@ -518,8 +543,43 @@
+@@ -518,8 +543,43 @@ struct GemmKernelAVX2MXFP4 {
      // than 256 distinct scale bit patterns.
      bool build_scale_codes() {
        code = nullptr;
@@ -116,7 +118,7 @@
        std::unique_ptr<uint8_t[]> out(new uint8_t[cnt]);
        uint32_t keys[512];
        int16_t val[512];
-@@ -540,9 +600,8 @@
+@@ -540,9 +600,8 @@ struct GemmKernelAVX2MXFP4 {
          out[i] = (uint8_t)val[h];
        }
        for (int i = nd; i < 256; i++) lut[i] = 0.0f;
@@ -127,7 +129,7 @@
          code2_row = ((size_t)k_group_count + 3) / 4;
          code2_store.reset(new uint8_t[(size_t)n * code2_row + 8]());
          for (int r = 0; r < n; r++)
-@@ -796,7 +855,7 @@
+@@ -796,7 +855,7 @@ static void gemm_mxfp4(int m, int n, int k, GemmKernelAVX2MXFP4::BufferA& a, Gem
        const char* v = std::getenv("KT_MXFP4_SMALL_M");
        return v ? std::atoi(v) != 0 : true;
      }();
@@ -136,7 +138,7 @@
        const int ncols = n_end - n_start;
        constexpr int kSmBlk = 32;  // groups a k block: four rows' activations are 16 KiB
        static thread_local std::vector<float> sm_park_storage;
-@@ -1329,7 +1388,7 @@
+@@ -1329,7 +1388,7 @@ static void gemm_mxfp4(int m, int n, int k, GemmKernelAVX2MXFP4::BufferA& a, Gem
          if (b.code2 != nullptr) {
            // Same loop; the scale's index is two bits of a byte that holds four groups.
            const uint8_t* b_c2 = b.code2 + (size_t)ni * b.code2_row;
@@ -145,7 +147,7 @@
            for (int g = 0; g < group_count; g++) {
              const float* ap = ap_row + g * 32;
              if (dec_pfs > 0 && (g & 3) == 0) _mm_prefetch((const char*)b_row + (size_t)g * 16 + dec_pfs, _MM_HINT_T0);
-@@ -1626,7 +1685,7 @@
+@@ -1626,7 +1685,7 @@ static void gemm_mxfp4(int m, int n, int k, GemmKernelAVX2MXFP4::BufferA& a, Gem
            g3 = _mm256_fmadd_ps(load_bf16_to_fp32(a3 + k_base + ki), wv, g3);
          }
  
@@ -154,7 +156,7 @@
          tot0 = _mm256_fmadd_ps(g0, sv, tot0);
          tot1 = _mm256_fmadd_ps(g1, sv, tot1);
          tot2 = _mm256_fmadd_ps(g2, sv, tot2);
-@@ -1645,7 +1704,7 @@
+@@ -1645,7 +1704,7 @@ static void gemm_mxfp4(int m, int n, int k, GemmKernelAVX2MXFP4::BufferA& a, Gem
        float scalar_tail = 0.0f;
  
        for (int g = 0; g < group_count; g++) {
@@ -163,7 +165,7 @@
          const int k_base = g * group_size;
          __m256 acc0 = _mm256_setzero_ps(), acc1 = _mm256_setzero_ps();
          __m256 acc2 = _mm256_setzero_ps(), acc3 = _mm256_setzero_ps();
-@@ -1964,9 +2023,15 @@
+@@ -1964,9 +2023,15 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
                return;
              size_t scale_elem_count = ((size_t)config_.hidden_size * config_.intermediate_size) / group_size;
              // tp_part_idx == 0 guaranteed here, so offset is 0
@@ -182,7 +184,7 @@
            },
            nullptr);
      } else {
-@@ -2005,12 +2070,21 @@
+@@ -2005,12 +2070,21 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
              if (config_.should_skip_expert(expert_idx)) return;
              uint64_t lid = expert_map(physical_to_logical_map, expert_idx);
              size_t scale_elem_count = ((size_t)config_.hidden_size * config_.intermediate_size) / group_size;
@@ -210,7 +212,7 @@
            },
            nullptr);
      }
-@@ -2019,6 +2093,11 @@
+@@ -2019,6 +2093,11 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
    static inline void fp32_to_bf16(ggml_bf16_t* dst, const float* src, size_t count) {
      convert_or_copy(dst, src, count);
    }
@@ -222,7 +224,7 @@
  
    void write_weights_to_buffer(int gpu_tp_count, int cpu_tp_count, int expert_id, const GeneralMOEConfig& full_config,
                                 const std::vector<uintptr_t>& w13_weight_ptrs,
-@@ -2078,12 +2157,12 @@
+@@ -2078,12 +2157,12 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
                size_t gwo = (size_t)local_idx * wpc, gso = (size_t)local_idx * spc;
                for (size_t col = cs; col < ce; col++) {
                  std::memcpy(w2_wdst + col * gws + gwo, down_bb_[expert_id]->b + col * wpc, wpc);
@@ -238,7 +240,7 @@
              }
            },
            nullptr);
-@@ -2124,12 +2203,12 @@
+@@ -2124,12 +2203,12 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
                  size_t cwoff = col * config_.intermediate_size / 2 + lg * dw / config_.hidden_size;
                  size_t csoff = col * (config_.intermediate_size / group_size) + lg * ds / config_.hidden_size;
                  std::memcpy(w2_wdst + col * wgc, down_bb_[expert_id]->b + cwoff, wgc);
@@ -254,7 +256,7 @@
              }
            },
            nullptr);
-@@ -2290,10 +2369,17 @@
+@@ -2290,10 +2369,17 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
                if (config.gate_scales[0][lid] == nullptr || config.up_scales[0][lid] == nullptr) {
                  throw std::runtime_error("TP_MOE load_weights: null scale pointer for expert " + std::to_string(lid));
                }
@@ -276,7 +278,7 @@
  
                // down weights: K-split, non-contiguous → per-row memcpy into repack buf
                uint8_t* src_down = (uint8_t*)config.down_projs[0][lid];
-@@ -2313,10 +2399,18 @@
+@@ -2313,10 +2399,18 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
                int full_interm_groups = full_interm / group_size;
                int per_tp_groups = per_tp_interm / group_size;
                const ggml_bf16_t* src_ds = (const ggml_bf16_t*)config.down_scales[0][lid];
@@ -299,7 +301,7 @@
                }
              },
              nullptr);
-@@ -2400,7 +2494,7 @@
+@@ -2400,7 +2494,7 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
        });
      }
  

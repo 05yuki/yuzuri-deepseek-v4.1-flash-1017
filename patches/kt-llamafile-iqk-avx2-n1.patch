@@ -1,6 +1,8 @@
+diff --git a/third_party/llamafile/iqk_mul_mat.inc b/third_party/llamafile/iqk_mul_mat.inc
+index bf4360e..e7359fb 100644
 --- a/third_party/llamafile/iqk_mul_mat.inc
 +++ b/third_party/llamafile/iqk_mul_mat.inc
-@@ -2594,14 +2594,14 @@
+@@ -2594,14 +2594,14 @@ inline void multiply_add_1(int j, const Bits& bits, const __m256i * scales, cons
  
  
  inline void set_scales_8_iq(int j, const __m256i& all_scales, __m256i * scales) {
@@ -19,7 +21,7 @@
      }
      
  inline void set_scales_16_iq(const __m256i& all_scales, __m256i * scales) {
-@@ -2619,7 +2619,7 @@
+@@ -2619,7 +2619,7 @@ static void mul_mat_qX_K_q8_K_IQ_1(int n, const void * vx, size_t bx, const Data
          const int nb = n / QK_K;
          Q8<1> q8(info);
          Dequantizer deq(vx, bx);
@@ -28,7 +30,7 @@
          __m256i q8_quants[4];
          for (int ix = 0; ix < nrc_x; ++ix) {
      
-@@ -2699,15 +2699,11 @@
+@@ -2699,15 +2699,11 @@ static void mul_mat_qX_K_q8_K_IQ_N(int n, const void * vx, size_t bx, const Data
  template <typename Dequantizer, int nrc_y>
  static void mul_mat_qX_K_q8_K_IQ(int n, const void * vx, size_t bx, const DataInfo& info, int nrc_x) {
      assert(n % QK_K == 0);
@@ -44,7 +46,7 @@
  }
  
  /*
-@@ -2854,13 +2850,11 @@
+@@ -2854,13 +2850,11 @@ struct DequantizerIQ2XXS final : public BaseDequantizer<block_iq2_xxs> {
          sign_values(aux32, q8);
      }
      inline void prepare(int i, int j) {
@@ -60,7 +62,7 @@
      }
  
      constexpr static int minv = 43;
-@@ -2979,16 +2973,24 @@
+@@ -2979,16 +2973,24 @@ struct DequantizerIQ2XS final : public BaseDequantizer<block_iq2_xs> {
          sign_values_helper(data, helper, values);
  #endif
      }

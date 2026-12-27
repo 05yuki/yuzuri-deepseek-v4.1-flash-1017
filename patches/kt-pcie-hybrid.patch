@@ -1,6 +1,8 @@
+diff --git a/kt-kernel/ext_bindings.cpp b/kt-kernel/ext_bindings.cpp
+index de018f2..e123ebd 100644
 --- a/kt-kernel/ext_bindings.cpp
 +++ b/kt-kernel/ext_bindings.cpp
-@@ -694,6 +694,33 @@
+@@ -796,6 +796,33 @@ PYBIND11_MODULE(kt_kernel_ext, m) {
      return py::make_tuple((unsigned long long)o[0], (unsigned long long)o[1], (unsigned long long)o[2]);
    });
    m.def("kt_gguf_cache_unpin", [](int layer, int expert) { kt_gguf_cache_unpin((uint64_t)layer, (int64_t)expert); });
@@ -34,6 +36,9 @@
    m.def("get_knob", [](const std::string& name) { return kt_knob_get(name); });
    py::class_<WorkerPool>(m, "WorkerPool").def(py::init<int>());
    py::class_<WorkerPoolConfig>(m, "WorkerPoolConfig")
+diff --git a/kt-kernel/operators/llamafile/kt_pcie_hybrid.hpp b/kt-kernel/operators/llamafile/kt_pcie_hybrid.hpp
+new file mode 100644
+index 0000000..13cc4fc
 --- /dev/null
 +++ b/kt-kernel/operators/llamafile/kt_pcie_hybrid.hpp
 @@ -0,0 +1,703 @@
@@ -740,9 +745,11 @@
 +  (void)reg;
 +  return b;
 +}
+diff --git a/kt-kernel/operators/llamafile/moe.hpp b/kt-kernel/operators/llamafile/moe.hpp
+index c2a09a5..fb79562 100644
 --- a/kt-kernel/operators/llamafile/moe.hpp
 +++ b/kt-kernel/operators/llamafile/moe.hpp
-@@ -76,6 +76,7 @@
+@@ -247,6 +247,7 @@ struct KtPhaseAcc {
  };
  inline KtPhaseAcc g_kt_phase_acc[16];
  #include "kt_iq1mt.hpp"
@@ -750,7 +757,7 @@
  
  inline void debug_quant(void* input, ggml_type type) {
    std::vector<float> output(ggml_blck_size(type));
-@@ -307,14 +308,77 @@
+@@ -478,14 +479,77 @@ struct KtExpertCache {
      static const bool on = getenv("KT_GGUF_CACHE_IQ1M_T") != nullptr && getenv("KT_GGUF_CACHE_IQ1M_T")[0] == '1';
      return on;
    }
@@ -829,7 +836,7 @@
        for (int i = 15; i >= 0; --i) fl.push_back((uint8_t*)blk + (size_t)i * cls);
        slab_slots += 16;
      }
-@@ -362,6 +426,7 @@
+@@ -533,6 +597,7 @@ struct KtExpertCache {
      if (const char* kr = getenv("KT_GGUF_CACHE_KEEP_ROWS")) keep_rows = std::max(1, atoi(kr));
      const char* e = getenv("KT_GGUF_EXPERT_CACHE_GIB");
      budget = e ? (size_t)(atof(e) * (1ull << 30)) : 0;
@@ -837,7 +844,7 @@
    }
    bool on() const { return budget > 0; }
  
-@@ -655,6 +720,22 @@
+@@ -826,6 +891,22 @@ inline int kt_gguf_cache_peek(uint64_t layer_key, int64_t id, uintptr_t out[3])
    for (int t = 0; t < 3; ++t) out[t] = (uintptr_t)e.data[t];
    return 1;
  }
@@ -860,7 +867,7 @@
  inline void kt_gguf_cache_unpin(uint64_t layer_key, int64_t id) {
    KtExpertCache& c = kt_expert_cache();
    std::lock_guard<std::mutex> lk(c.mu);
-@@ -877,6 +958,15 @@
+@@ -1048,6 +1129,15 @@ class LLAMA_MOE_TP {
    // bit t of kt_rep_[e]: the cache holds expert e's tensor t repacked (kt_iq1mt);
    // in RAM-resident mode kt_local_rep_ holds the same bitmask for all experts
    std::vector<uint8_t> kt_rep_;
@@ -876,7 +883,7 @@
    bool kt_rep(int64_t e, int t) const {
      return kt_cache_on_ ? (!kt_rep_.empty() && ((kt_rep_[e] >> t) & 1)) : (((kt_local_rep_ >> t) & 1) != 0);
    }
-@@ -1227,6 +1317,19 @@
+@@ -1422,6 +1512,19 @@ class LLAMA_MOE_TP {
        config_.up_type = kernel_up_type_;
      }
      kt_probe_kernels();
@@ -896,7 +903,7 @@
    }
  
    // one block of zeros through each tensor's kernel: a type this build cannot multiply stops the load here
-@@ -1292,7 +1395,7 @@
+@@ -1487,7 +1590,7 @@ class LLAMA_MOE_TP {
      return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
    }
  
@@ -905,7 +912,7 @@
      KtTraceEnd kt_trace_end{this, std::chrono::steady_clock::now()};
      if (!kt_cache_acquire(expert_ids, k)) prefetch_experts(expert_ids, k);
      auto pool = config_.pool->get_subpool(tp_part_idx);
-@@ -1369,6 +1472,153 @@
+@@ -1710,6 +1813,153 @@ class LLAMA_MOE_TP {
        return;
      }
  
@@ -1059,7 +1066,7 @@
      const ggml_type dn_vdt = kt_effective_vec_dot_type((ggml_type)config_.down_type);
      const int dn_blck = (int)ggml_blck_size(dn_vdt);
      const size_t dn_tsize = ggml_type_size(dn_vdt);
-@@ -1378,7 +1628,7 @@
+@@ -1719,7 +1969,7 @@ class LLAMA_MOE_TP {
      int nth = config_.intermediate_size / gu_block;
      const auto kt_t_gu = std::chrono::steady_clock::now();
  
@@ -1068,7 +1075,7 @@
          nth * activated_expert, nullptr,
          [&](int task_id) {
            int act_idx = task_id / nth;
-@@ -1411,7 +1661,7 @@
+@@ -1752,7 +2002,7 @@ class LLAMA_MOE_TP {
          },
          nullptr);
  
@@ -1077,7 +1084,7 @@
        const int nqb = config_.intermediate_size / dn_blck;
        pool->do_work_stealing_job(
            activated_expert * nqb, nullptr,
-@@ -1448,28 +1698,122 @@
+@@ -1778,28 +2028,122 @@ class LLAMA_MOE_TP {
      const uint64_t ph2 = phase_.on ? phase_now() : 0;
      const int dn_block = (config_.hidden_size % 64 == 0) ? 64 : config_.m_block;
      nth = config_.hidden_size / dn_block;
@@ -1105,7 +1112,7 @@
              for (int i = ith * dn_block; i < (ith + 1) * dn_block; i++) {
 -              output[i] += s_down_output_[expert_idx][i] * expert_weight;
 +              output[i] = 0;
-+            }
+             }
 +            for (int expert_idx = 0; expert_idx < activated_expert; expert_idx++) {
 +              int64_t expert_id = m_expert_id_map_[expert_idx];
 +              if (expert_id == -1) {
@@ -1118,7 +1125,7 @@
 +              for (int i = ith * dn_block; i < (ith + 1) * dn_block; i++) {
 +                output[i] += s_down_output_[expert_idx][i] * expert_weight;
 +              }
-             }
++            }
 +          },
 +          nullptr);
 +      double cpu_us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - kt_t_cpu_start).count();
@@ -1219,7 +1226,7 @@
      if (phase_.on) {
        const uint64_t ph3 = phase_now();
        phase_.n++; phase_.convert += ph1 - ph0; phase_.gate_up += ph2 - ph1; phase_.down += ph3 - ph2;
-@@ -1917,14 +2261,14 @@
+@@ -2247,14 +2591,14 @@ class LLAMA_MOE_TP {
  #endif
    }
  
@@ -1236,7 +1243,7 @@
          kt_cache_release();
        }
        return;
-@@ -1935,7 +2279,7 @@
+@@ -2265,7 +2609,7 @@ class LLAMA_MOE_TP {
      forward(qlen - forward_len, k, expert_ids + forward_len * k, weights + forward_len * k,
              (uint8_t*)input + forward_len * config_.hidden_size * ggml_type_size((ggml_type)config_.hidden_type) /
                                    ggml_blck_size((ggml_type)config_.hidden_type),

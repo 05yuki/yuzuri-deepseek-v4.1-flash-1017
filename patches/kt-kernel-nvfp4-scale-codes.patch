@@ -1,21 +1,8 @@
---- a/kt-kernel/operators/common.hpp
-+++ b/kt-kernel/operators/common.hpp
-@@ -290,6 +290,12 @@
-   std::vector<std::vector<void*>> gate_zeros;
-   std::vector<std::vector<void*>> up_zeros;
-   std::vector<std::vector<void*>> down_zeros;
-+  // kt-nvfp4-scale-codes.py: with scale_codes, *_scales hold one-byte e4m3 codes
-+  // and *_scale_luts a float[256] per expert matrix (e4m3 value x global scale)
-+  bool scale_codes = false;
-+  std::vector<std::vector<void*>> gate_scale_luts;
-+  std::vector<std::vector<void*>> up_scale_luts;
-+  std::vector<std::vector<void*>> down_scale_luts;
- 
-   // Pre-quantized backward weights (transposed, in BufferB format) [tp_count][expert_id]
-   std::vector<std::vector<void*>> gate_bwd_projs;
+diff --git a/kt-kernel/ext_bindings.cpp b/kt-kernel/ext_bindings.cpp
+index 5b3a703..de018f2 100644
 --- a/kt-kernel/ext_bindings.cpp
 +++ b/kt-kernel/ext_bindings.cpp
-@@ -950,6 +950,10 @@
+@@ -1052,6 +1052,10 @@ PYBIND11_MODULE(kt_kernel_ext, m) {
        .DEF_PTR_2D_PROPERTY(GeneralMOEConfig, up_scales)
        .DEF_PTR_2D_PROPERTY(GeneralMOEConfig, down_scales)
  
@@ -26,9 +13,11 @@
        .DEF_PTR_2D_PROPERTY(GeneralMOEConfig, gate_zeros)
        .DEF_PTR_2D_PROPERTY(GeneralMOEConfig, up_zeros)
        .DEF_PTR_2D_PROPERTY(GeneralMOEConfig, down_zeros)
+diff --git a/kt-kernel/operators/avx2/mxfp4-moe.hpp b/kt-kernel/operators/avx2/mxfp4-moe.hpp
+index fc373e9..9c113f7 100644
 --- a/kt-kernel/operators/avx2/mxfp4-moe.hpp
 +++ b/kt-kernel/operators/avx2/mxfp4-moe.hpp
-@@ -45,6 +45,13 @@
+@@ -45,6 +45,13 @@ static inline bool kt_mxfp4_scale_arena_e8m0() {
    }();
    return on;
  }
@@ -42,7 +31,7 @@
  static inline void bf16_to_e8m0(uint8_t* dst, const ggml_bf16_t* src, size_t count) {
    const uint16_t* s = reinterpret_cast<const uint16_t*>(src);
    for (size_t i = 0; i < count; i++) dst[i] = (uint8_t)((s[i] >> 7) & 0xFF);
-@@ -455,7 +462,9 @@
+@@ -455,7 +462,9 @@ struct GemmKernelAVX2MXFP4 {
    struct BufferB {
      uint8_t* b = nullptr;    // nibble-packed FP4 (may be nullptr in scale-only mode)
      float* d = nullptr;      // FP32 group scales (null when d_u8 holds 1-byte E8M0)
@@ -53,7 +42,7 @@
      int n = 0, k = 0, k_group_size = 0, k_group_count = 0;
  
      BufferB() = default;
-@@ -475,7 +484,13 @@
+@@ -475,7 +484,13 @@ struct GemmKernelAVX2MXFP4 {
        if (k_group_size <= 0 || k % k_group_size != 0 || k % 8 != 0)
          throw std::runtime_error("MXFP4 AVX2 requires k % group_size == 0 and k % 8 == 0");
        k_group_count = k / k_group_size;
@@ -68,7 +57,7 @@
          d_u8 = (uint8_t*)scale_ptr;
          d = nullptr;
        } else {
-@@ -488,8 +503,12 @@
+@@ -488,8 +503,12 @@ struct GemmKernelAVX2MXFP4 {
        return n * k / 2 + n * (k / k_group_size) * sizeof(float);
      }
      static size_t required_size_scale_only(size_t n, size_t k, int k_group_size) {
@@ -82,7 +71,7 @@
      }
  
      // One-byte scale codes (KT_MXFP4_SCALE_CODES). lut holds this matrix's
-@@ -547,6 +566,10 @@
+@@ -547,6 +566,10 @@ struct GemmKernelAVX2MXFP4 {
        if (n <= 0 || k_group_count <= 0) return false;
        const size_t cnt = (size_t)n * k_group_count;
        static const bool two_bit = [] { const char* e = std::getenv("KT_MXFP4_SCALE_CODES2"); return e && e[0] == '1'; }();
@@ -93,7 +82,7 @@
        if (d_u8 != nullptr) {
          // Zero-copy 1-byte E8M0 scale arena: code points directly to d_u8 (0 bytes code_store!).
          for (int e = 0; e < 256; e++) {
-@@ -614,6 +637,26 @@
+@@ -614,6 +637,26 @@ struct GemmKernelAVX2MXFP4 {
        return true;
      }
  
@@ -120,7 +109,7 @@
      void from_raw_mat(const uint8_t* proj, int ith, int nth) {
        if (b == nullptr) return;
        auto [n_start, n_end] = split_range(n, ith, nth);
-@@ -2023,7 +2066,15 @@
+@@ -2023,7 +2066,15 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
                return;
              size_t scale_elem_count = ((size_t)config_.hidden_size * config_.intermediate_size) / group_size;
              // tp_part_idx == 0 guaranteed here, so offset is 0
@@ -137,7 +126,7 @@
                bf16_to_e8m0(gate_bb_[expert_idx]->d_u8, (const ggml_bf16_t*)config_.gate_scales[0][lid], scale_elem_count);
                bf16_to_e8m0(up_bb_[expert_idx]->d_u8, (const ggml_bf16_t*)config_.up_scales[0][lid], scale_elem_count);
                bf16_to_e8m0(down_bb_[expert_idx]->d_u8, (const ggml_bf16_t*)config_.down_scales[0][lid], scale_elem_count);
-@@ -2095,8 +2146,18 @@
+@@ -2095,8 +2146,18 @@ class AVX2_MXFP4_MOE_TP : public AVX2_MOE_BASE<T, AVX2_MXFP4_MOE_TP<T>> {
    }
    template <typename BB>
    static inline void export_scales_bf16(ggml_bf16_t* dst, const BB* bb, size_t off, size_t count) {
@@ -158,7 +147,7 @@
    }
  
    void write_weights_to_buffer(int gpu_tp_count, int cpu_tp_count, int expert_id, const GeneralMOEConfig& full_config,
-@@ -2369,7 +2430,13 @@
+@@ -2369,7 +2430,13 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
                if (config.gate_scales[0][lid] == nullptr || config.up_scales[0][lid] == nullptr) {
                  throw std::runtime_error("TP_MOE load_weights: null scale pointer for expert " + std::to_string(lid));
                }
@@ -173,7 +162,7 @@
                  bf16_to_e8m0(tp->gate_bb_[eid]->d_u8, (const ggml_bf16_t*)config.gate_scales[0][lid] + scale_off,
                               scale_count);
                  bf16_to_e8m0(tp->up_bb_[eid]->d_u8, (const ggml_bf16_t*)config.up_scales[0][lid] + scale_off,
-@@ -2398,6 +2465,10 @@
+@@ -2398,6 +2465,10 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
                }
                int full_interm_groups = full_interm / group_size;
                int per_tp_groups = per_tp_interm / group_size;
@@ -184,7 +173,7 @@
                const ggml_bf16_t* src_ds = (const ggml_bf16_t*)config.down_scales[0][lid];
                if (tp->down_bb_[eid]->d_u8 != nullptr) {
                  uint8_t* dst_ds = tp->down_bb_[eid]->d_u8;
-@@ -2412,6 +2483,7 @@
+@@ -2412,6 +2483,7 @@ class TP_MOE<AVX2_MXFP4_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_MXFP4_M
                                    src_ds + (size_t)row * full_interm_groups + (size_t)i * per_tp_groups, per_tp_groups);
                  }
                }
@@ -192,3 +181,20 @@
              },
              nullptr);
        });
+diff --git a/kt-kernel/operators/common.hpp b/kt-kernel/operators/common.hpp
+index 77086f5..2ca349a 100644
+--- a/kt-kernel/operators/common.hpp
++++ b/kt-kernel/operators/common.hpp
+@@ -290,6 +290,12 @@ struct GeneralMOEConfig {
+   std::vector<std::vector<void*>> gate_zeros;
+   std::vector<std::vector<void*>> up_zeros;
+   std::vector<std::vector<void*>> down_zeros;
++  // kt-nvfp4-scale-codes.py: with scale_codes, *_scales hold one-byte e4m3 codes
++  // and *_scale_luts a float[256] per expert matrix (e4m3 value x global scale)
++  bool scale_codes = false;
++  std::vector<std::vector<void*>> gate_scale_luts;
++  std::vector<std::vector<void*>> up_scale_luts;
++  std::vector<std::vector<void*>> down_scale_luts;
+ 
+   // Pre-quantized backward weights (transposed, in BufferB format) [tp_count][expert_id]
+   std::vector<std::vector<void*>> gate_bwd_projs;

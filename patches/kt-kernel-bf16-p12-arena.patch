@@ -1,4 +1,5 @@
 diff --git a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp b/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp
+index 861ba67..667d44d 100644
 --- a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp
 +++ b/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp
 @@ -1,17 +1,23 @@
@@ -44,7 +45,7 @@ diff --git a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp b/kt-kernel/operators/a
  
  #include "avx2_bf16_utils.hpp"
  
-@@ -39,6 +48,116 @@
+@@ -39,6 +48,116 @@ static inline std::pair<int, int> split_range(int total, int ith, int nth) {
    return {start, end};
  }
  
@@ -161,7 +162,7 @@ diff --git a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp b/kt-kernel/operators/a
  struct GemmKernelAVX2BF16 {
    using dt = ggml_bf16_t;
    using output_t = float;
-@@ -69,53 +188,299 @@
+@@ -69,53 +188,299 @@ struct GemmKernelAVX2BF16 {
    // ========================================================================
    struct BufferA {
      ggml_bf16_t* data = nullptr;
@@ -477,9 +478,9 @@ diff --git a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp b/kt-kernel/operators/a
    };
  
    // ========================================================================
-@@ -161,6 +526,256 @@
- // C[m,n] = sum_k A[m,k] * B[n,k]
- // ============================================================================
+@@ -252,6 +617,256 @@ static inline void gemm_bf16_blocked(int m, int k, const ggml_bf16_t* A, size_t
+ //   m=1 0.76x, m=2 1.00x, m=3 1.09x, m=4 1.63x, m=8 2.20x, m=16 2.32x
+ static constexpr int GEMM_BF16_TILE_MIN_M = 3;
  
 +
 +static inline void gemm_bf16_p12(
@@ -734,7 +735,7 @@ diff --git a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp b/kt-kernel/operators/a
  // General GEMM (works for both vec_mul m=1 and mat_mul m>1)
  static inline void gemm_bf16(
      int m, int n, int k,
-@@ -168,6 +783,10 @@
+@@ -259,6 +874,10 @@ static inline void gemm_bf16(
      GemmKernelAVX2BF16::BufferB& b,
      GemmKernelAVX2BF16::BufferC& c,
      int ith, int nth) {
@@ -746,6 +747,7 @@ diff --git a/kt-kernel/operators/avx2/avx2_bf16_gemm.hpp b/kt-kernel/operators/a
    auto [n_start, n_end] = split_range(n, ith, nth);
  
 diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf16-moe.hpp
+index 7133fab..f2e31f7 100644
 --- a/kt-kernel/operators/avx2/bf16-moe.hpp
 +++ b/kt-kernel/operators/avx2/bf16-moe.hpp
 @@ -2,13 +2,13 @@
@@ -780,7 +782,7 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
    using Base = AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>>;
    using Base::config_;
    using Base::down_ba_;
-@@ -40,21 +45,25 @@
+@@ -40,21 +45,25 @@ class AVX2_BF16_MOE_TP : public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
    AVX2_BF16_MOE_TP(GeneralMOEConfig config, int tp_part_idx_ = 0) : Base(config, tp_part_idx_) {}
  
    void derived_init() {
@@ -811,10 +813,11 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
    }
    std::shared_ptr<typename T::BufferC> make_buffer_c_impl(size_t m, size_t n, void* data) const {
      return std::make_shared<typename T::BufferC>(m, n, data);
-@@ -77,8 +86,53 @@
+@@ -76,9 +85,54 @@ class AVX2_BF16_MOE_TP : public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
+                     *down_ba_[expert_idx], *down_bb_[expert_idx], *down_bc_[expert_idx], ith, nth);
    }
  
-   /**
++  /**
 +   * Direct zero-staging parallel pack from full TP source into p12 arenas.
 +   * Avoids allocating temporary per-TP BF16 copies during load_weights().
 +   */
@@ -859,14 +862,14 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
 +        nullptr);
 +  }
 +
-+  /**
+   /**
     * Load BF16 weights from contiguous memory layout.
 -   * BufferB::from_mat is a trivial memcpy for AVX2 (no AMX transpose).
 +   * BufferB::from_mat is a trivial memcpy for raw BF16, or per-matrix p12 pack when KT_BF16_P12_ARENA=1.
     */
    void load_weights() {
      const uint64_t* physical_to_logical_map = (const uint64_t*)config_.physical_to_logical_map;
-@@ -88,6 +142,30 @@
+@@ -88,6 +142,30 @@ class AVX2_BF16_MOE_TP : public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
        throw std::runtime_error("BF16 MOE requires native BF16 weight.");
      }
  
@@ -897,7 +900,7 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
      // Load gate + up weights
      int nth = T::recommended_nth(config_.intermediate_size);
      pool->do_work_stealing_job(
-@@ -125,8 +203,7 @@
+@@ -125,8 +203,7 @@ class AVX2_BF16_MOE_TP : public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
  
    /**
     * Write weights to GPU buffer for dynamic expert offload.
@@ -907,7 +910,7 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
     */
    void write_weights_to_buffer(int gpu_tp_count, [[maybe_unused]] int cpu_tp_count, int expert_id,
                                 const GeneralMOEConfig& full_config, const std::vector<uintptr_t>& w13_weight_ptrs,
-@@ -158,7 +235,7 @@
+@@ -158,7 +235,7 @@ class AVX2_BF16_MOE_TP : public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
          total_tasks, nullptr,
          [=, &w13_weight_ptrs, &w2_weight_ptrs, this](int task_id) {
            if (task_id < NUM_W13_TASKS * 2) {
@@ -916,7 +919,7 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
              const bool is_up = task_id >= NUM_W13_TASKS;
              const int chunk_idx = task_id % NUM_W13_TASKS;
              const auto& bb = is_up ? up_bb_[expert_id] : gate_bb_[expert_id];
-@@ -176,13 +253,11 @@
+@@ -176,13 +253,11 @@ class AVX2_BF16_MOE_TP : public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
                ggml_bf16_t* dst = (ggml_bf16_t*)w13_weight_ptrs[target_gpu];
                const size_t expert_weight_off = is_up ? gpu_w13_weight_per_mat : 0;
  
@@ -933,7 +936,7 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
              const int chunk_idx = task_id - NUM_W13_TASKS * 2;
              const auto& bb = down_bb_[expert_id];
  
-@@ -192,22 +267,18 @@
+@@ -192,22 +267,18 @@ class AVX2_BF16_MOE_TP : public AVX2_MOE_BASE<T, AVX2_BF16_MOE_TP<T>> {
              if (row_start >= cpu_n_w2) return;
  
              for (int row = row_start; row < row_end; row++) {
@@ -958,7 +961,7 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
                }
              }
            }
-@@ -238,7 +309,6 @@
+@@ -238,7 +309,6 @@ class TP_MOE<AVX2_BF16_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_BF16_MOE
    void load_weights() override {
      auto& config = this->config;
      auto& tps = this->tps;
@@ -966,7 +969,7 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
      auto pool = config.pool;
      const uint64_t* physical_to_logical_map = (const uint64_t*)config.physical_to_logical_map;
  
-@@ -246,6 +316,16 @@
+@@ -246,6 +316,16 @@ class TP_MOE<AVX2_BF16_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_BF16_MOE
        throw std::runtime_error("no weight source");
      }
  
@@ -984,9 +987,10 @@ diff --git a/kt-kernel/operators/avx2/bf16-moe.hpp b/kt-kernel/operators/avx2/bf
      const size_t full_weight_elems = (size_t)config.intermediate_size * config.hidden_size;
  
 diff --git a/kt-kernel/operators/avx2/fp8-moe.hpp b/kt-kernel/operators/avx2/fp8-moe.hpp
+index 17a30db..0957f85 100644
 --- a/kt-kernel/operators/avx2/fp8-moe.hpp
 +++ b/kt-kernel/operators/avx2/fp8-moe.hpp
-@@ -285,6 +285,77 @@
+@@ -285,6 +285,77 @@ class AVX2_FP8_MOE_TP : public AVX2_MOE_BASE<T, AVX2_FP8_MOE_TP<T>> {
    }
  
    // Load FP8 weights + scales from contiguous memory
@@ -1064,7 +1068,7 @@ diff --git a/kt-kernel/operators/avx2/fp8-moe.hpp b/kt-kernel/operators/avx2/fp8
    void load_weights() {
      auto& quant_config = config_.quant_config;
      int group_size = quant_config.group_size;
-@@ -476,6 +547,13 @@
+@@ -476,6 +547,13 @@ class TP_MOE<AVX2_FP8_MOE_TP<K>> : public TP_MOE<AVX2_MOE_BASE<K, AVX2_FP8_MOE_T
      if (config.gate_projs.empty() && config.gate_proj == nullptr) {
        throw std::runtime_error("no weight source");
      }

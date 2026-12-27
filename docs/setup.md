@@ -6,8 +6,8 @@
 [MODEL=<checkpoint dir>] [GGUF=<GGUF pack dir>] [PREBUILT=<archive or directory>] ./setup.sh
 ```
 
-1. Clones sgl-project/sglang at `ab8a0456` and applies the six patches of `patches/sglang-v41/`.
-2. Clones kvcache-ai/ktransformers at `ca198c5` with its llama.cpp and pybind11 submodules, and applies `patches/kt-*.patch`.
+1. Clones sgl-project/sglang at `d9a2c236` and applies the six patches of `patches/sglang-v41/`.
+2. Clones kvcache-ai/ktransformers at `ae67a6b` with its llama.cpp and pybind11 submodules, and applies `patches/kt-*.patch`.
 3. Creates `.venv` (Python 3.12) from `requirements.txt` and installs the patched SGLang in place.
 4. Selects a compatible CUDA 13 toolkit or assembles one from NVIDIA wheels under `build/`. See [toolkit selection](requirements.md#software).
 5. Builds kt-kernel for this CPU and the visible GPUs' compute capability, or installs the wheel of a prebuilt archive.
@@ -33,7 +33,7 @@
 | `PREBUILT` | A prebuilt archive or its unpacked directory (below). |
 | `CUDA_HOME` | The system toolkit, default `/usr/local/cuda`. |
 | `CUDA_WHEELS=0` | Forbids the download of NVIDIA's toolkit wheels. |
-| `YUZURI_REF` | Git commit, branch, or tag of Yuzuri to fetch (default `72eb9b8`; set `YUZURI_REF=main` to track HEAD; `YUZURI_COMMIT` is also accepted as an alias). |
+| `YUZURI_REF` | Git commit, branch, or tag of Yuzuri to fetch (default `b786fae`; set `YUZURI_REF=main` to track HEAD; `YUZURI_COMMIT` is also accepted as an alias). |
 | `KT_CUDA_ARCHS` | kt-kernel's GPU archs, default the visible GPUs' compute capability. |
 | `CPUINFER_CPU_INSTRUCT` | kt-kernel's CPU target, default `NATIVE` (this machine's ISA). |
 | `YUZURI_REPO` | Where Yuzuri is cloned from. |

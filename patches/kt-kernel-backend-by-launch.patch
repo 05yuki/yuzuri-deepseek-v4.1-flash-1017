@@ -1,8 +1,8 @@
 diff --git a/kt-kernel/python/utils/amx.py b/kt-kernel/python/utils/amx.py
-index ed99f05..f1c2fda 100644
+index 0c65e08..3572648 100644
 --- a/kt-kernel/python/utils/amx.py
 +++ b/kt-kernel/python/utils/amx.py
-@@ -234,8 +234,44 @@ def _select_rawint4_backend(group_size: Optional[int] = None):
+@@ -337,8 +337,44 @@ def _select_rawint4_backend(group_size: Optional[int] = None):
      return None
  
  
@@ -48,7 +48,7 @@ index ed99f05..f1c2fda 100644
  
      Override with KT_MXFP4_BACKEND=avx2|amx.
      Returns None if no MXFP4 backend is available.
-@@ -248,6 +284,11 @@ def _select_mxfp4_backend():
+@@ -351,6 +387,11 @@ def _select_mxfp4_backend():
                  "KT_MXFP4_BACKEND=amx requested, but AMXFP4_KGroup_MOE is not compiled in. "
                  "Recompile with AVX512F + AVX512BW + AVX512_BF16 enabled."
              )
@@ -60,7 +60,7 @@ index ed99f05..f1c2fda 100644
          return AMXFP4_KGroup_MOE
  
      if forced == "avx2":
-@@ -258,11 +299,7 @@ def _select_mxfp4_backend():
+@@ -361,11 +402,7 @@ def _select_mxfp4_backend():
              )
          return AVX2MXFP4_MOE
  
@@ -73,7 +73,7 @@ index ed99f05..f1c2fda 100644
  
  
  def _select_mxfp8_backend():
-@@ -1077,10 +1114,8 @@ class NativeMoEWrapper(BaseMoEWrapper):
+@@ -1210,10 +1247,8 @@ class NativeMoEWrapper(BaseMoEWrapper):
                          "but AVX2BF16_MOE is not compiled in."
                      )
                  self.moe = AVX2BF16_MOE(moe_config)

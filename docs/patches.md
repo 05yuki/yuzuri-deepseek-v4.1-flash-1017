@@ -4,7 +4,7 @@
 
 ## SGLang: the six model patches (`patches/sglang-v41/`)
 
-They are applied to SGLang main at `ab8a0456`, in this order.
+They are applied to SGLang main at `d9a2c236`, in this order.
 The patches touch model code, attention kernels, the KV pool, engram loading and environment settings (`srt/environ.py`).
 See [the patch files](../patches/sglang-v41/) for the full diffs.
 Yuzuri loads additional hooks at startup.
@@ -26,7 +26,7 @@ This repository has not been run on an SM89 GPU.
 
 ## KTransformers: kt-kernel (`patches/kt-*.patch`)
 
-They are applied to KTransformers `ca198c5` and its llama.cpp submodule.
+They are applied to KTransformers `ae67a6b` and its llama.cpp submodule.
 A prebuilt archive holds the same build ([setup.md](setup.md#prebuilt-pieces)).
 
 | patch | what it does |

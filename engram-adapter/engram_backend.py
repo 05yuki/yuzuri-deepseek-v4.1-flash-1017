@@ -227,16 +227,28 @@ def install(module):
 
     module.EngramHasher.__init__ = init_hasher
 
-    def init(self, num_embeddings, dim, layer_id, column_bounds=None, *, mxfp4=False, storage=None):
+    def init(
+        self,
+        num_embeddings,
+        dim,
+        layer_id,
+        column_bounds=None,
+        *,
+        mxfp4=False,
+        storage=None,
+        weight_dtype=torch.float8_e4m3fn,
+        layout=None,
+    ):
         torch.nn.Module.__init__(self)
         assert dim == DIM, dim
-        # SGLang main since #47935 keeps a checkpoint's MXFP4 table packed, and since #50205 a
-        # checkpoint's quantization config may declare ModelSlim INT8 rows (storage); the row store
-        # reads the fp8 rows of the 1017 checkpoint only
-        if mxfp4:
-            raise ValueError("engram adapter: MXFP4 Engram tables are not supported, fp8 only")
-        if storage is not None:
-            raise ValueError(f"engram adapter: INT8 Engram storage {storage} is not supported, fp8 only")
+        # SGLang main since #47935 keeps a checkpoint's MXFP4 table packed (mxfp4 or weight_dtype == uint8),
+        # and since #50205 may declare INT8 rows (storage or weight_dtype == int8); the row store reads
+        # the checkpoint's fp8 or GGUF rows only.
+        if mxfp4 or weight_dtype == torch.uint8:
+            raise ValueError("engram adapter: MXFP4 Engram tables are not supported, fp8/GGUF only")
+        if storage is not None or weight_dtype == torch.int8:
+            raise ValueError(f"engram adapter: INT8 Engram storage {storage or weight_dtype} is not supported, fp8/GGUF only")
+        self.layer_id = layer_id
         self.mxfp4, self.row_bytes = False, dim
         par = module.get_parallel()
         self.dim, self.tp_size = dim, par.tp_size
@@ -249,6 +261,7 @@ def install(module):
             self.row_start = num_embeddings * rank // self.tp_size
             end = num_embeddings * (rank + 1) // self.tp_size
         self.rows, self.host_table = end - self.row_start, None
+        self.npu_host_table, self._offload_backend = None, None
         # SGLang main since #46180 reads rows from peer device shards at TP > 1 (finish_load connects
         # them, forward asserts them ready); the adapter owns its rows itself, so no peer
         self.peer = None

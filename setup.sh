@@ -15,10 +15,10 @@
 set -Eeuo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$here"
-SGLANG_COMMIT=ab8a0456293370df15f28b1c916d36c84e315117
-KT_COMMIT=ca198c50de70abb6827ba6f573bb6671e54436e2
+SGLANG_COMMIT=75665bacb0fb32edba2e6a48ffc103b55a0b5402
+KT_COMMIT=ae67a6b0d5b55a13d557dcd6ee5a8af20e8b7876
 YUZURI_REPO="${YUZURI_REPO:-https://github.com/05yuki/yuzuri.git}"
-YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-a78d0a7}}"
+YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-b786fae}}"
 sglang_patches=()
 for f in "$here"/patches/sglang-v41/[0-9][0-9]-*.patch; do sglang_patches+=("sglang-v41/$(basename "$f")"); done
 kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-cache.patch kt-kernel-gguf.patch
@@ -28,7 +28,8 @@ kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-ca
             kt-kernel-bf16-p12-arena.patch kt-kernel-bf16-mxfp4-prefill.patch
             kt-llamafile-iq1mt-fast.patch kt-llamafile-iq1mt-ram.patch
             kt-llamafile-forward-one.patch kt-llamafile-iqk-avx2-n1.patch
-            kt-gguf-cache-64g.patch kt-pcie-hybrid.patch kt-gguf-cache-hot-repack.patch)
+            kt-gguf-cache-64g.patch kt-pcie-hybrid.patch kt-gguf-cache-hot-repack.patch
+            kt-kernel-nongated-relu2-mxfp4.patch)
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 mkdir -p third_party build state
 step() { printf '\n== %s\n' "$*"; }
@@ -100,16 +101,16 @@ pip_install() {
   fi
 }
 if [[ ! -f .venv/.requirements-done ]] || [[ requirements.txt -nt .venv/.requirements-done ]]; then
-  # torch and its CUDA 13 wheels come from PyTorch's index, the rest from PyPI
+  # torch and its CUDA 13.4 wheels come from PyTorch's index, the rest from PyPI
   if command -v uv >/dev/null; then
-    pip_install --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cu130 -r requirements.txt
+    pip_install --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cu134 -r requirements.txt
   else
-    pip_install --extra-index-url https://download.pytorch.org/whl/cu130 -r requirements.txt
+    pip_install --extra-index-url https://download.pytorch.org/whl/cu134 -r requirements.txt
   fi
   touch .venv/.requirements-done
 fi
 # The toolkit for the run-time JITs and the small builds. A system toolkit is used when it is CUDA 13
-# (torch's cu130 build refuses another major) and its headers match this glibc (lib/cuda-home.sh).
+# (torch's cu134 build refuses another major) and its headers match this glibc (lib/cuda-home.sh).
 # Otherwise NVIDIA's toolkit wheels (lib/cuda-wheels.txt, 1.3 GB) go under build/ and serve as CUDA_HOME:
 # nothing outside this directory changes. CUDA_WHEELS=0 forbids that download.
 source "$here/lib/cuda-home.sh"

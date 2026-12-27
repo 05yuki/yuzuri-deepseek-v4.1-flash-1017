@@ -1,8 +1,8 @@
 diff --git a/kt-kernel/cpu_backend/worker_pool.h b/kt-kernel/cpu_backend/worker_pool.h
-index 72c9b63..7200901 100644
+index 99697fc..3b1b073 100644
 --- a/kt-kernel/cpu_backend/worker_pool.h
 +++ b/kt-kernel/cpu_backend/worker_pool.h
-@@ -76,6 +76,8 @@ class InNumaPool {
+@@ -97,6 +97,8 @@ class InNumaPool {
    ~InNumaPool();
    int get_thread_num();
    void set_restricted_worker_count(int count);

@@ -1,6 +1,8 @@
+diff --git a/kt-kernel/operators/llamafile/moe.hpp b/kt-kernel/operators/llamafile/moe.hpp
+index 61590b0..c2a09a5 100644
 --- a/kt-kernel/operators/llamafile/moe.hpp
 +++ b/kt-kernel/operators/llamafile/moe.hpp
-@@ -289,6 +289,7 @@
+@@ -460,6 +460,7 @@ struct KtExpertCache {
      uint8_t* slot = nullptr;  // its slab slot (the three tensors carved from it), or malloc'd tensors
      size_t slot_cls = 0;      // the slot's size class (0: the fixed slab)
      uint8_t rep = 0;          // bit t set when tensor t has a repacked copy (kt_iq1mt)
@@ -8,7 +10,7 @@
      uint8_t* tdata[3] = {nullptr, nullptr, nullptr};  // the repacked copies
      std::shared_ptr<std::atomic<int>> left;  // pieces of its reads not done yet (asynchronous acquire)
      std::list<uint64_t>::iterator at;
-@@ -313,9 +314,9 @@
+@@ -484,9 +485,9 @@ struct KtExpertCache {
      auto& fl = slab_cls[cls];
      if (fl.empty()) {
        void* blk = nullptr;
@@ -21,7 +23,7 @@
      }
      uint8_t* sl = fl.back();
      fl.pop_back();
-@@ -326,7 +327,7 @@
+@@ -497,7 +498,7 @@ struct KtExpertCache {
      else slab_free.push_back(sl);
    }
    uint8_t* slab_take(size_t need) {
@@ -30,7 +32,7 @@
      if (slot_bytes == 0) {
        const char* sm = getenv("KT_GGUF_CACHE_SLOT_MIB");
        slot_bytes = sm ? (size_t)atof(sm) * (size_t(1) << 20) : (need * 5 / 4 + 4095) & ~size_t(4095);
-@@ -443,11 +444,11 @@
+@@ -614,11 +615,11 @@ struct KtExpertCache {
      const size_t row_raw = n / (size_t)rows;
      const int nb = (int)(row_raw / kt_iq1mt::RAW_BLOCK);
      const size_t row_t = (size_t)nb * kt_iq1mt::T_BLOCK;
@@ -46,7 +48,7 @@
      const uint64_t off0 = m->off + ((uintptr_t)src - m->lo);
      static const size_t piece = [] {
        const char* e = getenv("KT_GGUF_CACHE_PIECE_KIB");
-@@ -460,12 +461,10 @@
+@@ -631,12 +632,10 @@ struct KtExpertCache {
        const uint64_t off = off0 + (uint64_t)r0 * row_raw;
        const uint64_t lo = off & ~uint64_t(4095);
        const size_t len = ((off + (size_t)(r1 - r0) * row_raw - lo) + 4095) & ~size_t(4095);
@@ -60,7 +62,7 @@
          void* tmp = nullptr;
          if (posix_memalign(&tmp, 4096, len) == 0) {
            size_t got = 0;
-@@ -476,7 +475,6 @@
+@@ -647,7 +646,6 @@ struct KtExpertCache {
              got += size_t(r);
            }
            read_bytes.fetch_add(got, std::memory_order_relaxed);
@@ -68,7 +70,7 @@
            kt_iq1mt::repack_rows((const uint8_t*)tmp + (off - lo), dst, (size_t)(r1 - r0), nb);
            free(tmp);
          }
-@@ -489,18 +487,38 @@
+@@ -660,18 +658,38 @@ struct KtExpertCache {
    void evict_for(size_t need) {
      while (used + need > budget && !lru.empty()) {
        bool freed = false;
@@ -114,7 +116,7 @@
      }
    }
  
-@@ -519,7 +537,10 @@
+@@ -690,7 +708,10 @@ struct KtExpertCache {
        auto f = map.find(key);
        if (f != map.end()) {
          Entry& e = f->second;
@@ -126,7 +128,7 @@
          if (e.pins++ == 0) {}
          for (int t = 0; t < 3; ++t) out[i][t] = (e.rep >> t) & 1 ? e.tdata[t] : e.data[t];
          if (rep_out) rep_out[i] = e.rep;
-@@ -530,16 +551,16 @@
+@@ -701,16 +722,16 @@ struct KtExpertCache {
        }
        if (left) left[i] = nullptr;
        if (rep_out) rep_out[i] = 0;
@@ -146,7 +148,7 @@
        }
        if (async) e.left = std::make_shared<std::atomic<int>>(0);
        bool ok = true;
-@@ -629,6 +650,7 @@
+@@ -800,6 +821,7 @@ inline int kt_gguf_cache_peek(uint64_t layer_key, int64_t id, uintptr_t out[3])
    if (f == c.map.end()) return 0;
    KtExpertCache::Entry& e = f->second;
    if (e.left && e.left->load(std::memory_order_acquire) > 0) return 0;  // its reads are still landing

@@ -15,7 +15,6 @@ the earlier release keeps it off.
 The kernel is an in-place Triton quantize-dequantize, bit-exact against
 the checkpoint's tilelang act_quant; GPUs older than sm89 get an fp32
 emulation of the e4m3 rounding, also bit-exact.
-
 ---
  .../srt/models/deepseek_common/o_fp8_qdq.py   | 100 ++++++++++++++++++
  python/sglang/srt/models/deepseek_v4.py       |  15 +++
@@ -130,10 +129,10 @@ index 0000000000..3a062ae805
 +    v = (f / s).clamp(-448.0, 448.0)
 +    return (v.to(torch.float8_e4m3fn).float() * s).to(x.dtype).reshape(shape)
 diff --git a/python/sglang/srt/models/deepseek_v4.py b/python/sglang/srt/models/deepseek_v4.py
-index 0939c38a48..2b24c7f127 100644
+index fd6dd30bde..d87a239ff3 100644
 --- a/python/sglang/srt/models/deepseek_v4.py
 +++ b/python/sglang/srt/models/deepseek_v4.py
-@@ -491,6 +491,17 @@ def _wo_a_bf16_bmm_token_major(o: torch.Tensor, wo_a: torch.Tensor) -> torch.Ten
+@@ -508,6 +508,17 @@ def _wo_a_bf16_bmm_token_major(o: torch.Tensor, wo_a: torch.Tensor) -> torch.Ten
      return result
  
  
@@ -151,7 +150,7 @@ index 0939c38a48..2b24c7f127 100644
  def _apply_wo_a_bf16_matmul(
      o: torch.Tensor,
      wo_a: torch.Tensor,
-@@ -3145,6 +3156,10 @@ class MQALayer(MqaAttentionBase):
+@@ -3295,6 +3306,10 @@ class MQALayer(MqaAttentionBase):
                      recipe=recipe,
                  )
              else:
@@ -163,10 +162,10 @@ index 0939c38a48..2b24c7f127 100644
                  if wo_a_weight is not None:
                      if (
 diff --git a/python/sglang/srt/models/deepseek_v4_dspark.py b/python/sglang/srt/models/deepseek_v4_dspark.py
-index b6b3d4de96..04abd07452 100644
+index a6c28ea0cb..76661d7355 100644
 --- a/python/sglang/srt/models/deepseek_v4_dspark.py
 +++ b/python/sglang/srt/models/deepseek_v4_dspark.py
-@@ -364,6 +364,14 @@ class DSparkAttention(MqaAttentionBase):
+@@ -327,6 +327,14 @@ class DSparkAttention(MqaAttentionBase):
              self.n_local_groups,
              o.shape[1] * o.shape[2] // self.n_local_groups,
          )
@@ -181,3 +180,6 @@ index b6b3d4de96..04abd07452 100644
          wo_a = self.wo_a.weight.view(self.n_local_groups, self.o_lora_rank, -1)
          if not _is_npu:
              o = _apply_wo_a_bf16_matmul(
+-- 
+2.53.0
+

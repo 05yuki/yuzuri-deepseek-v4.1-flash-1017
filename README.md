@@ -167,7 +167,7 @@ Only one drive was tested. See [storage observations](docs/requirements.md#disk)
 
 | piece | where it comes from |
 |---|---|
-| SGLang | main at `d9a2c236`, with `patches/sglang-v41/` (six patches) |
+| SGLang | main at `75665bac`, with `patches/sglang-v41/` (six patches) |
 | kt-kernel | KTransformers `ae67a6b`, with `patches/kt-*.patch` |
 | Yuzuri | `b786fae` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched automatically by `setup.sh` (`YUZURI_REF=main` to track HEAD) |
 | engram row store | `engram-adapter/`, built by `setup.sh` |

@@ -1,0 +1,60 @@
+--- a/kt-kernel/ext_bindings.cpp
++++ b/kt-kernel/ext_bindings.cpp
+@@ -606,6 +606,12 @@
+   if constexpr (requires { &MoeClass::kt_cache_source; }) {
+     moe_cls.def("kt_cache_source", &MoeClass::kt_cache_source);
+     moe_cls.def("kt_cache_fill", &MoeClass::kt_cache_fill);
++    moe_cls.def("kt_cache_promote", [](MoeClass& self, uint32_t old, uint32_t lid,
++                                        py::buffer data, const std::vector<size_t>& offsets) {
++      auto b = data.request();
++      if (b.ndim != 1 || b.itemsize != 1 || b.strides[0] != 1) return false;
++      return self.kt_cache_promote(old, lid, static_cast<const uint8_t*>(b.ptr), b.size, offsets);
++    });
+     moe_cls.def("kt_cache_slot", &MoeClass::kt_cache_slot);
+     moe_cls.def("kt_cache_pin", &MoeClass::kt_cache_pin);
+     moe_cls.def("kt_cache_unpin", &MoeClass::kt_cache_unpin);
+--- a/kt-kernel/operators/avx2/mxfp4-expert-cache.hpp
++++ b/kt-kernel/operators/avx2/mxfp4-expert-cache.hpp
+@@ -339,6 +339,29 @@
+     return got;
+   }
+ 
++  // The streamer has fenced all DMA through this group. Replace only
++  // an unpinned expert of this layer, using its already allocated slot.
++  bool promote(int layer, uint32_t old, uint32_t lid, const uint8_t* src,
++               size_t length, const std::vector<size_t>& offsets) {
++    std::lock_guard<std::mutex> lk(mu_);
++    const auto prev = key(layer, old), next = key(layer, lid);
++    auto f = map_.find(prev);
++    if (f == map_.end() || f->second.pins || map_.count(next) ||
++        !src_.count(next) || offsets.size() != 6) return false;
++    for (int i = 0; i < 6; ++i)
++      if (offsets[i] > length || bytes[i] > length - offsets[i]) return false;
++    auto* dst = base + size_t(f->second.slot) * slot_bytes;
++    for (int i = 0; i < 6; ++i)
++      std::memcpy(dst + off[i], src + offsets[i], bytes[i]);
++    auto node = map_.extract(f);
++    node.key() = next;
++    *node.mapped().at = next;
++    lru_.splice(lru_.begin(), lru_, node.mapped().at);
++    map_.insert(std::move(node));
++    evictions.fetch_add(1, std::memory_order_relaxed);
++    return true;
++  }
++
+   // a cached expert held in its slot (not evicted) until unpin: its slot, or -1 when not cached
+   int pin(int layer, uint64_t lid) {
+     std::lock_guard<std::mutex> lk(mu_);
+--- a/kt-kernel/operators/avx2/mxfp4-moe.hpp
++++ b/kt-kernel/operators/avx2/mxfp4-moe.hpp
+@@ -2888,6 +2888,10 @@
+   size_t kt_cache_fill(const std::vector<int64_t>& lids, int count) {
+     return kt_mxc::Cache::get().fill(this->config.layer_idx, (const uint64_t*)lids.data(), (int)lids.size(), count);
+   }
++  bool kt_cache_promote(uint32_t old, uint32_t lid, const uint8_t* src, size_t len,
++                        const std::vector<size_t>& offsets) {
++    return kt_mxc::Cache::get().promote(this->config.layer_idx, old, lid, src, len, offsets);
++  }
+   int kt_cache_slot(int64_t lid) { return kt_mxc::Cache::get().slot_of(this->config.layer_idx, (uint64_t)lid); }
+   int kt_cache_pin(int64_t lid) { return kt_mxc::Cache::get().pin(this->config.layer_idx, (uint64_t)lid); }
+   void kt_cache_unpin(int64_t lid) { kt_mxc::Cache::get().unpin(this->config.layer_idx, (uint64_t)lid); }

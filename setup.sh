@@ -29,7 +29,7 @@ kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-ca
             kt-llamafile-iq1mt-fast.patch kt-llamafile-iq1mt-ram.patch
             kt-llamafile-forward-one.patch kt-llamafile-iqk-avx2-n1.patch
             kt-gguf-cache-64g.patch kt-pcie-hybrid.patch kt-gguf-cache-hot-repack.patch
-            kt-kernel-nongated-relu2-mxfp4.patch)
+            kt-kernel-nongated-relu2-mxfp4.patch kt-cache-promote.patch)
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 mkdir -p third_party build state
 step() { printf '\n== %s\n' "$*"; }

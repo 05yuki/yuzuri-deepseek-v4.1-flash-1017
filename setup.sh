@@ -18,7 +18,7 @@ cd "$here"
 SGLANG_COMMIT=75665bacb0fb32edba2e6a48ffc103b55a0b5402
 KT_COMMIT=ae67a6b0d5b55a13d557dcd6ee5a8af20e8b7876
 YUZURI_REPO="${YUZURI_REPO:-https://github.com/05yuki/yuzuri.git}"
-YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-1870b3d}}"
+YUZURI_REF="${YUZURI_REF:-${YUZURI_COMMIT:-a433689}}"
 sglang_patches=()
 for f in "$here"/patches/sglang-v41/[0-9][0-9]-*.patch; do sglang_patches+=("sglang-v41/$(basename "$f")"); done
 kt_patches=(kt-kernel-tree.patch kt-kernel-cpu-handoff.patch kt-kernel-expert-cache.patch kt-kernel-gguf.patch

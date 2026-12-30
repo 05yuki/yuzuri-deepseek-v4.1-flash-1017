@@ -33,7 +33,7 @@
 | `PREBUILT` | A prebuilt archive or its unpacked directory (below). |
 | `CUDA_HOME` | The system toolkit, default `/usr/local/cuda`. |
 | `CUDA_WHEELS=0` | Forbids the download of NVIDIA's toolkit wheels. |
-| `YUZURI_REF` | Git commit, branch, or tag of Yuzuri to fetch (default `b786fae`; set `YUZURI_REF=main` to track HEAD; `YUZURI_COMMIT` is also accepted as an alias). |
+| `YUZURI_REF` | Git commit, branch, or tag of Yuzuri to fetch (default `1870b3d`; set `YUZURI_REF=main` to track HEAD; `YUZURI_COMMIT` is also accepted as an alias). |
 | `KT_CUDA_ARCHS` | kt-kernel's GPU archs, default the visible GPUs' compute capability. |
 | `CPUINFER_CPU_INSTRUCT` | kt-kernel's CPU target, default `NATIVE` (this machine's ISA). |
 | `YUZURI_REPO` | Where Yuzuri is cloned from. |

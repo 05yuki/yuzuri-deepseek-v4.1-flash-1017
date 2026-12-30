@@ -11,7 +11,7 @@ The December 5, 2026 reports cover one request at a time on two EPYC 7452 CPUs, 
 The checkpoint was on a WD Blue SN5100 2 TB NVMe drive.
 
 **Measured versions:** recipe `092f175`, SGLang `ab8a0456` and Yuzuri `dfeacb8-dirty` (local changes).
-The current recipe pins [05yuki/yuzuri](https://github.com/05yuki/yuzuri) at `b786fae` by default (override with `YUZURI_REF=main`).
+The current recipe pins [05yuki/yuzuri](https://github.com/05yuki/yuzuri) at `1870b3d` by default (override with `YUZURI_REF=main`).
 See [software versions](docs/requirements.md#software) and the individual reports below.
 
 | Metric | [2 GPUs, both sockets](reports/2026-12-05-two-gpus.md) | [1 GPU, both sockets](reports/2026-12-05-one-gpu.md) | [1 GPU, one socket](reports/2026-12-05-one-socket.md) |
@@ -25,20 +25,20 @@ See [software versions](docs/requirements.md#software) and the individual report
 | NLL, served | 0.7149 | 0.7206 | 0.7183 |
 | NLL, served minus reference | -0.0037 (SE 0.0042) | +0.0021 (SE 0.0038) | -0.0002 (SE 0.0040) |
 
-**DeepSeek-V4.1-Flash-1214 (drop-in, fixed `hot=0` default, 2026-12-19 qualification pass):** `1214` shares byte-identical `config.json`, `inference/model.py`, `inference/kernel.py`, and `tokenizer_config.json` with `1017` and runs unchanged with `MODEL=/path/to/DeepSeek-V4.1-Flash-1214 ./serve.sh` (or `GGUF=... ./serve.sh` for `IQ2_XXS-Engram-Q3_K`). All 6 configurations below ran with 1,048,576-token context, `KT_KV_HOT_LEND=1` (fixed `hot=0`, dynamic hot slots), and 0 server errors:
+**DeepSeek-V4.1-Flash-1214 (drop-in, fixed `hot=0` default, 2026-12-30 qualification pass):** `1214` shares byte-identical `config.json`, `inference/model.py`, `inference/kernel.py`, and `tokenizer_config.json` with `1017` and runs unchanged with `MODEL=/path/to/DeepSeek-V4.1-Flash-1214 ./serve.sh` (or `GGUF=... ./serve.sh` for `IQ2_XXS-Engram-Q3_K`). All 10 configurations below ran with 1,048,576-token context, `KT_KV_HOT_LEND=1` (fixed `hot=0`, dynamic hot slots), and 0 server errors:
 
 | Config (`DeepSeek-V4.1-Flash-1214`) | RAM / Topology | Decode | 35K prefill | 131K prefill | 131K decode | Mean NLL | Qualification |
 |---|---|---:|---:|---:|---:|---:|---|
-| [MXFP4](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) TP=2 | 512 GB, 2 sockets, 2× GPU | 61.9 / 61.9 tok/s | 3,576 tok/s | 3,887 tok/s | 43.1 tok/s | 0.6916 (`-0.0015`) | **all PASS** |
-| [MXFP4](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) TP=1 (1-socket) | 256 GB, 1 socket, 1× GPU | 26.1 / 27.5 tok/s | 1,131 tok/s | 1,026 tok/s | 18.5 tok/s | 0.6919 (`-0.0012`) | **all PASS** |
-| GGUF IQ2_XXS ([HF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)) TP=2 | 512 GB, 2 sockets, 2× GPU | 76.8 / 75.4 tok/s | 3,488 tok/s | 3,498 tok/s | 51.4 tok/s | 0.9334 (`+0.0036`) | **all PASS** |
-| GGUF IQ2_XXS ([HF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)) 1-socket (256 GB) | 256 GB, 1 socket (8ch), 1× GPU | 49.3 / 49.3 tok/s | 1,573 tok/s | 1,334 tok/s | 32.5 tok/s | 0.9311 (`+0.0014`) | **all PASS** |
-| GGUF IQ2_XXS ([HF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)) 1-socket (128 GB) | 128 GB cgroup (8ch), 1× GPU | 39.6 / 32.2 tok/s | 2,234 tok/s | 1,882 tok/s | 24.6 tok/s | 0.9317 (`+0.0019`) | **all PASS** |
-| GGUF IQ2_XXS ([HF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)) 1-socket (64 GB) | 64 GB cgroup (8ch), 1× GPU | 27.3 / 27.7 tok/s | 1,479 tok/s | 1,173 tok/s | 16.0 tok/s | 0.9321 (`+0.0024`) | **all PASS** |
-| GGUF IQ1_S ([HF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF), `Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) TP=2 | 512 GB, 2 sockets, 2× GPU | 90.8 / 93.7 tok/s | 3,460 tok/s | 3,636 tok/s | 60.4 tok/s | 1.2536 (`-0.0008`) | **all PASS** |
-| GGUF IQ1_S ([HF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF), `Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (256 GB) | 256 GB, 1 socket (8ch), 1× GPU | 55.1 / 57.7 tok/s | 2,737 tok/s | 2,894 tok/s | 38.6 tok/s | 1.2542 (`-0.0002`) | **all PASS** |
-| GGUF IQ1_S ([HF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF), `Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (128 GB) | 128 GB cgroup (8ch), 1× GPU | 56.7 / 57.9 tok/s | 2,743 tok/s | 2,894 tok/s | 39.0 tok/s | — | **PASS (0 errors)** |
-| GGUF IQ1_S ([HF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF), `Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (64 GB) | 64 GB cgroup (8ch), 1× GPU | 50.2 / 46.3 tok/s | 1,968 tok/s | 2,248 tok/s | 29.8 tok/s | — | **PASS (0 errors)** |
+| [MXFP4](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) TP=2 | 512 GB, 2 sockets, 2× GPU | 60.7 tok/s | 3,550 tok/s | 3,997 tok/s | 43.9 tok/s | 0.6906 (`-0.0025`) | **all PASS** |
+| [MXFP4](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) TP=1 (1-socket) | 256 GB, 1 socket, 1× GPU | 28.3 tok/s | 1,211 tok/s | 1,047 tok/s | 20.2 tok/s | 0.6949 (`+0.0018`) | **all PASS** |
+| GGUF IQ2_XXS ([HF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)) TP=2 | 512 GB, 2 sockets, 2× GPU | 76.9 tok/s | 3,179 tok/s | 3,389 tok/s | 52.3 tok/s | 0.9344 (`+0.0047`) | **all PASS** |
+| GGUF IQ2_XXS ([HF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)) 1-socket (256 GB) | 256 GB, 1 socket (8ch), 1× GPU | 50.8 tok/s | 1,587 tok/s | 1,219 tok/s | 32.7 tok/s | 0.9330 (`+0.0032`) | **all PASS** |
+| GGUF IQ2_XXS ([HF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)) 1-socket (128 GB) | 128 GB cgroup (8ch), 1× GPU | 36.9 tok/s | 2,285 tok/s | 1,779 tok/s | 24.3 tok/s | 0.9329 (`+0.0031`) | **all PASS** |
+| GGUF IQ2_XXS ([HF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)) 1-socket (64 GB) | 64 GB cgroup (8ch), 1× GPU | 22.4 tok/s | 1,505 tok/s | 1,172 tok/s | 17.0 tok/s | 0.9361 (`+0.0064`) | **all PASS** |
+| GGUF IQ1_S ([HF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF), `Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) TP=2 | 512 GB, 2 sockets, 2× GPU | 91.5 tok/s | 4,161 tok/s | 3,984 tok/s | 60.1 tok/s | 1.2544 (`+0.0000`) | **all PASS** |
+| GGUF IQ1_S ([HF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF), `Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (256 GB) | 256 GB, 1 socket (8ch), 1× GPU | 61.0 tok/s | 2,800 tok/s | 2,543 tok/s | 42.8 tok/s | 1.2529 (`-0.0015`) | **all PASS** |
+| GGUF IQ1_S ([HF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF), `Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (128 GB) | 128 GB cgroup (8ch), 1× GPU | 60.5 tok/s | 1,826 tok/s | 1,500 tok/s | 40.6 tok/s | 1.2530 (`-0.0014`) | **all PASS** |
+| GGUF IQ1_S ([HF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF), `Q1_0` + `IQ1_S`, `Engram-IQ4_NL`) 1-socket (64 GB) | 64 GB cgroup (8ch), 1× GPU | 43.6 tok/s | 2,070 tok/s | 1,801 tok/s | 30.9 tok/s | 1.2534 (`-0.0010`) | **all PASS** |
 
 **Checkpoints (Hugging Face):**
 - **DeepSeek-V4.1-Flash-1017 (MXFP4):** [deepseek-ai/DeepSeek-V4.1-Flash-1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
@@ -46,7 +46,7 @@ See [software versions](docs/requirements.md#software) and the individual report
 - **DeepSeek-V4.1-Flash-1214 GGUF `IQ2_XXS` (`Engram-Q3_K`):** [AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/AtomicChat/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
 - **DeepSeek-V4.1-Flash-1214 GGUF `IQ1_S` (`Q1_0` + `IQ1_S`, `Engram-IQ4_NL`):** [ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
 
-All configurations above passed answer, parallel tool-call, 35K prefix-cache reuse (34,816 cached), `first-token-check.py` (10/10), and 24-piece NLL with 0 errors. The higher NLL on GGUF rows (`0.931–0.933` for `IQ2_XXS`, `1.254` for `IQ1_S` vs `0.692` for MXFP4) is inherent to the 1–2 bit GGUF quantization itself, not serving or kernel error: MXFP4 matches `tools/nll-ref-1214.json` within `±0.0015` nats/token, `IQ2_XXS` matches its exact BF16-dequantized reference (`tools/nll-ref-1214-iq2_xxs.json`, mean `0.9297`) within `+0.0014` to `+0.0036` nats/token (`SE 0.0024–0.0030`, `|z| <= 1.52`), and `IQ1_S` matches its exact BF16-dequantized reference (`tools/nll-ref-1214-iq1_s.json`, mean `1.2544`) within `-0.0008` / `-0.0002` nats/token (`SE 0.0020`, `|z| <= 0.39`). Decode shows `before / after` the 35K/131K prompt sweep. See [docs/gguf.md](docs/gguf.md), [docs/pcie-hybrid.md](docs/pcie-hybrid.md), and [docs/strata-maya-comparison.md](docs/strata-maya-comparison.md) (7-domain throughput and exact BF16-dequantized short/4K NLLs vs. Strata and Project Maya).
+All configurations above passed answer, parallel tool-call, 35K prefix-cache reuse (34,816 cached), `first-token-check.py` (10/10), and 24-piece NLL with 0 errors. The higher NLL on GGUF rows (`0.933–0.936` for `IQ2_XXS`, `1.253–1.254` for `IQ1_S` vs `0.691–0.695` for MXFP4) is inherent to the 1–2 bit GGUF quantization itself, not serving or kernel error: MXFP4 matches `tools/nll-ref-1214.json` within `±0.0025` nats/token, `IQ2_XXS` matches its exact BF16-dequantized reference (`tools/nll-ref-1214-iq2_xxs.json`, mean `0.9297`) within `+0.0031` to `+0.0064` nats/token (`SE 0.0023–0.0028`), and `IQ1_S` matches its exact BF16-dequantized reference (`tools/nll-ref-1214-iq1_s.json`, mean `1.2544`) within `-0.0015` to `+0.0000` nats/token (`SE 0.0016–0.0024`). Decode is the median of 5 Japanese prose prompts (1,024 tokens each). See [docs/gguf.md](docs/gguf.md), [docs/pcie-hybrid.md](docs/pcie-hybrid.md), and [docs/strata-maya-comparison.md](docs/strata-maya-comparison.md) (7-domain throughput and exact BF16-dequantized short/4K NLLs vs. Strata and Project Maya).
 
 **64 GB RAM (`MemoryMax=64G` cgroup, 1 GPU, 1 socket, GGUF `42 GiB` auto-sized expert cache, ~89% RAM cache hit, Pass 5–8 steady-state):** At 30 CPU threads: **30.7 tok/s** mean (median **29.8 tok/s**, `KT_PCIE_HYBRID=1` auto-retreating on fast CPU; **31.0 tok/s** mean / **31.2 tok/s** median with `KT_PCIE_HYBRID=0`). At 8 CPU threads (simulating a consumer 8-core CPU): **19.9 tok/s** (**+10.7%** over 18.0 tok/s with `KT_PCIE_HYBRID=0`), and **20.3 tok/s** (**+12.7%**) with opt-in `KT_PCIE_CACHE_PIN=1` Direct DMA (0 DMA pin leaks across 192 teacher-forced decode steps). See [docs/gguf.md](docs/gguf.md).
 
@@ -169,7 +169,7 @@ Only one drive was tested. See [storage observations](docs/requirements.md#disk)
 |---|---|
 | SGLang | main at `75665bac`, with `patches/sglang-v41/` (six patches) |
 | kt-kernel | KTransformers `ae67a6b`, with `patches/kt-*.patch` |
-| Yuzuri | `b786fae` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched automatically by `setup.sh` (`YUZURI_REF=main` to track HEAD) |
+| Yuzuri | `1870b3d` of [05yuki/yuzuri](https://github.com/05yuki/yuzuri), fetched automatically by `setup.sh` (`YUZURI_REF=main` to track HEAD) |
 | engram row store | `engram-adapter/`, built by `setup.sh` |
 
 The [six SGLang patches](docs/patches.md) cover attention, KV layouts, engram prefetch, FP8 projections and GGUF loading.
